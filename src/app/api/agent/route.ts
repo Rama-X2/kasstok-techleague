@@ -3,6 +3,7 @@ import { runKasStokAgent } from "@/lib/agent/engine";
 import { getDatabase } from "@/lib/db/store";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {

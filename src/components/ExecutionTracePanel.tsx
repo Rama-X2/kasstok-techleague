@@ -94,7 +94,11 @@ function FormattedAgentReport({ content }: { content: string }) {
       return;
     }
 
-    if (line.startsWith("- ") || line.startsWith("• ")) {
+    if (
+      line.startsWith("- ") ||
+      line.startsWith("* ") ||
+      line.startsWith("• ")
+    ) {
       bulletBuffer.push(line.slice(2).trim());
       return;
     }

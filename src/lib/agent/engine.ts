@@ -153,6 +153,12 @@ async function runWithLiveGemini(params: {
     })
   );
 
+  const generationConfig = {
+    thinking_level: (params.modelName === "gemini-4-hydrogen"
+      ? "low"
+      : "minimal") as "low" | "minimal",
+  };
+
   let interaction;
   try {
     interaction = await ai.interactions.create({
@@ -160,6 +166,7 @@ async function runWithLiveGemini(params: {
       system_instruction: SYSTEM_INSTRUCTION,
       input: params.llmInputPrompt,
       tools: AGENT_TOOL_DECLARATIONS,
+      generation_config: generationConfig,
       ...(params.previousInteractionId
         ? { previous_interaction_id: params.previousInteractionId }
         : {}),
@@ -171,6 +178,7 @@ async function runWithLiveGemini(params: {
         system_instruction: SYSTEM_INSTRUCTION,
         input: params.llmInputPrompt,
         tools: AGENT_TOOL_DECLARATIONS,
+        generation_config: generationConfig,
       });
     } else {
       throw firstErr;
@@ -286,6 +294,7 @@ async function runWithLiveGemini(params: {
       system_instruction: SYSTEM_INSTRUCTION,
       input: functionResultsInput,
       tools: AGENT_TOOL_DECLARATIONS,
+      generation_config: generationConfig,
       previous_interaction_id: interaction.id,
     });
   }
