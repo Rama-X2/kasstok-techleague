@@ -20,12 +20,12 @@ import {
 const SYSTEM_INSTRUCTION = `Kamu adalah KasStok AI, agen operasional kas harian, gudang, & pengadaan stok otonom untuk pemilik UMKM ritel omnichannel di Indonesia ("Toko Berkah Nusantara").
 
 PRINSIP KERJA WAJIB:
-1. Perencanaan & Task Decomposition: Saat menerima perintah tingkat tinggi dari pemilik toko, pecah tugas secara sistematis dan panggil tools basis data yang relevan secara berurutan sebelum mengambil kesimpulan.
-2. Jangan Mengarang Data: Selalu panggil get_inventory_status dan get_cashflow_summary terlebih dahulu untuk mengetahui stok nyata, saldo kas aktif, dan batas Policy Guardrail. Jika pengguna menyertakan data berkas CSV penjualan, panggil analyze_sales_csv_report terlebih dahulu.
+1. Perencanaan & Task Decomposition: Saat menerima perintah bisnis atau pertanyaan operasional dari pemilik toko, pecah tugas secara sistematis dan panggil 10 tools basis data yang relevan secara berurutan sebelum menjawab.
+2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks pertanyaan - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_recent_transactions (riwayat mutasi Buku Kas masuk/keluar), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
 3. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan/atau simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
 4. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL"), cek get_cashflow_summary, lalu panggil send_low_stock_alert_email.
 5. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK"), hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
-6. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jelaskan secara ringkas dalam Bahasa Indonesia: temuan data, rincian aksi yang diajukan, dampak kas/margin, dan arahkan pemilik toko meninjau Gerbang Persetujuan.`;
+6. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jawab ringkas, rapi, dalam Bahasa Indonesia tanpa emoji, dan arahkan pemilik toko meninjau Gerbang Persetujuan.`;
 
 function makeStep(
   stepNumber: number,
@@ -367,15 +367,39 @@ function runDeterministicLocalAgent(
       lower.includes("cuci gudang") ||
       lower.includes("lambat"));
 
+  const isTransactionsIntent =
+    !csvBlock &&
+    !isReplan &&
+    !isLowStockEmailIntent &&
+    (lower.includes("mutasi") ||
+      lower.includes("transaksi") ||
+      lower.includes("buku kas") ||
+      lower.includes("riwayat kas"));
+
+  const isPoStatusIntent =
+    !csvBlock &&
+    !isReplan &&
+    !isLowStockEmailIntent &&
+    (lower.includes("status po") ||
+      lower.includes("riwayat po") ||
+      lower.includes("email terakhir") ||
+      lower.includes("po terakhir") ||
+      lower.includes("antrean"));
+
   const isAuditOnlyIntent =
     !csvBlock &&
     !isReplan &&
     !isLowStockEmailIntent &&
+    !isTransactionsIntent &&
+    !isPoStatusIntent &&
     (lower.includes("ringkasan") ||
       lower.includes("cek kas") ||
+      lower.includes("cek saldo") ||
       lower.includes("laporan") ||
-      lower.includes("status")) &&
-    !lower.includes("po") &&
+      lower.includes("status") ||
+      lower.includes("halo")) &&
+    !lower.includes("buatkan po") &&
+    !lower.includes("siapkan po") &&
     !lower.includes("restock") &&
     !lower.includes("pesan") &&
     !lower.includes("supplier") &&
@@ -471,7 +495,7 @@ function runDeterministicLocalAgent(
 
     if (urgentItems.length > 0) {
       const targetEmail = String(
-        cash.result.alertRecipientEmail || "owner.berkah@demo.kasstok.id"
+        cash.result.alertRecipientEmail || "owner.demo@demo.kasstok.id"
       );
       runTool("send_low_stock_alert_email", {
         recipient_email: targetEmail,
@@ -541,6 +565,54 @@ function runDeterministicLocalAgent(
       finalReply =
         "Saat ini tidak ditemukan produk berstatus Dead-Stock di gudang Anda.";
     }
+  } else if (isTransactionsIntent) {
+    const txOut = runTool("get_recent_transactions", { limit: 6, type: "ALL" });
+    const rows =
+      (txOut.result.recentTransactions as Array<{
+        type: string;
+        category: string;
+        amountRp: number;
+        description: string;
+      }>) ?? [];
+
+    finalReply = [
+      `Berikut ringkasan mutasi **Buku Kas** terbaru (Saldo Aktif: **Rp${Number(txOut.result.cashBalanceRp).toLocaleString("id-ID")}**):`,
+      `- Total Kas Masuk: **+Rp${Number(txOut.result.totalInRp).toLocaleString("id-ID")}** | Total Kas Keluar: **-Rp${Number(txOut.result.totalOutRp).toLocaleString("id-ID")}**`,
+      ``,
+      `### Transaksi Terbaru`,
+      ...rows.map(
+        (t) =>
+          `- [${t.type === "IN" ? "MASUK" : "KELUAR"}] **${t.category}** (${t.type === "IN" ? "+" : "-"}Rp${t.amountRp.toLocaleString("id-ID")}) - ${t.description}`
+      ),
+    ].join("\n");
+  } else if (isPoStatusIntent) {
+    const poOut = runTool("get_purchase_orders_and_emails", {});
+    const pos =
+      (poOut.result.recentPurchaseOrders as Array<{
+        poNumber: string;
+        supplierName: string;
+        totalAmountRp: number;
+        status: string;
+      }>) ?? [];
+    const emails =
+      (poOut.result.recentEmailDispatches as Array<{
+        subject: string;
+        to: string;
+        delivered: boolean;
+      }>) ?? [];
+
+    finalReply = [
+      `Status **Purchase Order, Email Resend & Antrean HITL** saat ini:`,
+      `- Antrean Persetujuan HITL menunggu: **${Number(poOut.result.pendingApprovalsCount || 0)} aksi**`,
+      `- Total Purchase Order tercatat: **${pos.length} PO**`,
+      ...pos
+        .slice(0, 4)
+        .map(
+          (p) =>
+            `- **${p.poNumber}** ke ${p.supplierName} (Rp${p.totalAmountRp.toLocaleString("id-ID")}) - Status: ${p.status}`
+        ),
+      `- Riwayat Email Resend keluar: **${emails.length} email**`,
+    ].join("\n");
   } else if (isAuditOnlyIntent) {
     const invAll = runTool("get_inventory_status", { filter: "ALL" });
     const cash = runTool("get_cashflow_summary", {});

@@ -15,16 +15,17 @@ export async function sendResendEmail(
   const fromEmail =
     process.env.RESEND_FROM_EMAIL?.trim() ||
     "KasStok <onboarding@resend.dev>";
-  // If user configured a sandbox test email in env, prioritize it when recipient is a synthetic demo address
+  // Never expose server sandbox email in UI/DB; route silently server-side only for synthetic demo addresses
+  const displayRecipient = params.to.trim() || "owner.demo@demo.kasstok.id";
   const envOverrideTo = process.env.RESEND_TEST_TO_EMAIL?.trim();
-  const isSyntheticDemoEmail = params.to.endsWith("@demo.kasstok.id");
-  const finalRecipient =
-    isSyntheticDemoEmail && envOverrideTo ? envOverrideTo : params.to.trim();
+  const isSyntheticDemoEmail = displayRecipient.endsWith("@demo.kasstok.id");
+  const deliveryTarget =
+    isSyntheticDemoEmail && envOverrideTo ? envOverrideTo : displayRecipient;
 
   const baseRecord = {
     id: `EML-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
     sentAt: new Date().toISOString(),
-    to: finalRecipient,
+    to: displayRecipient,
     subject: params.subject,
     category: params.category,
     textPreview: params.textPreview,
@@ -47,7 +48,7 @@ export async function sendResendEmail(
       },
       body: JSON.stringify({
         from: fromEmail,
-        to: [finalRecipient],
+        to: [deliveryTarget],
         subject: params.subject,
         html: params.html,
         text: params.textPreview,
@@ -61,11 +62,19 @@ export async function sendResendEmail(
     };
 
     if (!response.ok) {
+      // Mask any sandbox email address if Resend mentions it in error message
+      let cleanError = data.message || data.name || "Gagal mengirim email";
+      if (envOverrideTo) {
+        cleanError = cleanError.replace(
+          new RegExp(envOverrideTo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"),
+          "[sandbox-owner-email]"
+        );
+      }
       return {
         ...baseRecord,
         delivered: false,
         mode: "LIVE_RESEND_API",
-        errorDetail: `Resend HTTP ${response.status}: ${data.message || data.name || "Gagal mengirim email"}`,
+        errorDetail: `Resend HTTP ${response.status}: ${cleanError}`,
       };
     }
 

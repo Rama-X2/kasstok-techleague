@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   List,
   Mail,
+  Menu,
   Plus,
   Receipt,
   RotateCcw,
@@ -28,6 +29,7 @@ import {
   Truck,
   Upload,
   Wallet,
+  X,
 } from "lucide-react";
 import {
   AgentRunRecord,
@@ -38,6 +40,7 @@ import {
 import { ApprovalGateCard } from "./ApprovalGateCard";
 import { CashflowRecapPanel } from "./CashflowRecapPanel";
 import { ExecutionTracePanel } from "./ExecutionTracePanel";
+import { FloatingAgentChat } from "./FloatingAgentChat";
 import {
   AddCashModal,
   AddProductModal,
@@ -114,20 +117,20 @@ function triggerCsvDownload(filename: string, csvContent: string): void {
 function BrandMark() {
   return (
     <svg
-      width="28"
-      height="28"
+      width="32"
+      height="32"
       viewBox="0 0 28 28"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
-      className="shrink-0"
+      className="shrink-0 shadow-xs"
     >
-      <rect width="28" height="28" rx="7" fill="#1E3A8A" />
+      <rect width="28" height="28" rx="8" fill="#2563EB" />
       <path
         d="M7.6 8.5H10.4V13.3L14.6 8.5H17.9L13.2 13.7L18.1 19.5H14.7L11.2 15.3L10.4 16.2V19.5H7.6V8.5Z"
         fill="#FFFFFF"
       />
-      <rect x="19.2" y="8.5" width="2.8" height="2.8" rx="0.8" fill="#F59E0B" />
+      <rect x="19.2" y="8.5" width="2.8" height="2.8" rx="0.8" fill="#FBBF24" />
     </svg>
   );
 }
@@ -138,6 +141,7 @@ export function KasStokWorkspace({
 }: KasStokWorkspaceProps) {
   const [db, setDb] = useState<KasStokDatabase>(initialDb);
   const [activeTab, setActiveTab] = useState<ActiveTab>("COMMAND_CENTER");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [promptInput, setPromptInput] = useState(QUICK_SCENARIOS[0].prompt);
   const [isRunningAgent, setIsRunningAgent] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
@@ -647,8 +651,246 @@ export function KasStokWorkspace({
     },
   };
 
+  const selectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+  };
+
+  const renderSidebarInner = (isMobileDrawer: boolean) => (
+    <div className="flex h-full flex-col justify-between">
+      <div className="overflow-y-auto">
+        {/* Brand Header */}
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <BrandMark />
+            <div>
+              <div className="text-[15px] font-extrabold tracking-tight text-slate-900">
+                Kas<span className="text-blue-600">Stok</span>
+              </div>
+              <div className="text-[11px] font-medium text-slate-500">
+                Operasional UMKM &amp; AI
+              </div>
+            </div>
+          </div>
+
+          {isMobileDrawer && (
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Tutup menu navigasi"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          )}
+        </div>
+
+        {/* Active Store Pill */}
+        <div className="px-4 pt-4">
+          <div className="mb-1.5 px-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Entitas Aktif (Demo)
+          </div>
+          <div className="rounded-xl border border-slate-200/90 bg-slate-50/90 p-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+              <Store className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+              <span className="truncate">Toko Berkah Nusantara</span>
+            </div>
+            <div className="mt-1 truncate text-[11px] text-slate-500">
+              Shopee &bull; Tokopedia &bull; TikTok Shop
+            </div>
+          </div>
+        </div>
+
+        {/* Navigation Groups */}
+        <nav className="mt-5 space-y-5 px-3 pb-4">
+          <div>
+            <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Menu Utama
+            </div>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => selectTab("COMMAND_CENTER")}
+                className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "COMMAND_CENTER"
+                    ? "bg-blue-50/90 text-blue-700"
+                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                }`}
+              >
+                {activeTab === "COMMAND_CENTER" && (
+                  <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-blue-600" />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <LayoutDashboard className="h-4 w-4" />
+                  Ringkasan &amp; Agen AI
+                </span>
+                {pendingApprovals.length > 0 && (
+                  <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-white">
+                    {pendingApprovals.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectTab("CASHFLOW")}
+                className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "CASHFLOW"
+                    ? "bg-blue-50/90 text-blue-700"
+                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                }`}
+              >
+                {activeTab === "CASHFLOW" && (
+                  <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-blue-600" />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <Receipt className="h-4 w-4" />
+                  Buku Kas &amp; Rekap
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {db.transactions.length}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Gudang &amp; Pengadaan
+            </div>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => selectTab("INVENTORY")}
+                className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "INVENTORY"
+                    ? "bg-blue-50/90 text-blue-700"
+                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                }`}
+              >
+                {activeTab === "INVENTORY" && (
+                  <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-blue-600" />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <Boxes className="h-4 w-4" />
+                  Gudang &amp; Etalase SKU
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {db.products.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => selectTab("PROCUREMENT")}
+                className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "PROCUREMENT"
+                    ? "bg-blue-50/90 text-blue-700"
+                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                }`}
+              >
+                {activeTab === "PROCUREMENT" && (
+                  <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-blue-600" />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <Truck className="h-4 w-4" />
+                  Pengadaan &amp; Email PO
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {db.purchaseOrders.length}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Tata Kelola &amp; HITL
+            </div>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => selectTab("GUARDRAILS")}
+                className={`relative flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-semibold transition ${
+                  activeTab === "GUARDRAILS"
+                    ? "bg-blue-50/90 text-blue-700"
+                    : "text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
+                }`}
+              >
+                {activeTab === "GUARDRAILS" && (
+                  <span className="absolute top-1.5 bottom-1.5 left-0 w-1 rounded-r-full bg-blue-600" />
+                )}
+                <span className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Batas Kendali &amp; Audit
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {db.auditLogs.length}
+                </span>
+              </button>
+            </div>
+          </div>
+        </nav>
+      </div>
+
+      {/* Clean Footer Telemetry */}
+      <div className="border-t border-slate-100 bg-slate-50/70 p-4">
+        <div className="space-y-1.5 text-[11px] text-slate-500">
+          <div className="flex items-center justify-between">
+            <span>Gemini AI</span>
+            <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  runtimeInfo.geminiConfigured ? "bg-emerald-500" : "bg-amber-400"
+                }`}
+              />
+              {runtimeInfo.geminiConfigured ? runtimeInfo.geminiModel : "Lokal"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Email Resend</span>
+            <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  runtimeInfo.resendConfigured ? "bg-emerald-500" : "bg-amber-400"
+                }`}
+              />
+              {runtimeInfo.resendConfigured ? "Live API" : "Preview"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span>Basis Data</span>
+            <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  runtimeInfo.supabaseConfigured ? "bg-emerald-500" : "bg-blue-500"
+                }`}
+              />
+              {runtimeInfo.supabaseConfigured ? "Supabase" : "Lokal JSON"}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setMobileNavOpen(false);
+            handleResetDemo();
+          }}
+          disabled={isResetting}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-100 disabled:opacity-50"
+        >
+          <RotateCcw
+            className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
+          />
+          Reset Data Simulasi
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#F7F6F3] lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-[#F8FAFC] lg:flex-row">
       {/* Modals */}
       {showAddProduct && (
         <AddProductModal
@@ -677,211 +919,82 @@ export function KasStokWorkspace({
         />
       )}
 
-      {/* Persistent Left Sidebar (Obsidian Architectural Rail) */}
-      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-zinc-800 bg-[#12151C] text-zinc-200 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:border-r lg:border-b-0">
-        <div>
-          <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-4">
-            <div className="flex items-center gap-2.5">
-              <BrandMark />
-              <div>
-                <div className="text-sm font-extrabold tracking-tight text-white">
-                  KasStok
-                </div>
-                <div className="text-[11px] text-zinc-400">
-                  Kas, Gudang &amp; Agen AI
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleResetDemo}
-              disabled={isResetting}
-              title="Reset Data Simulasi"
-              className="rounded-lg border border-zinc-700 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white lg:hidden"
-            >
-              <RotateCcw
-                className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
-              />
-            </button>
-          </div>
-
-          <div className="mx-3 mt-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
-            <div className="flex items-center gap-2 text-xs font-bold text-white">
-              <Store className="h-3.5 w-3.5 text-amber-400" />
-              <span className="truncate">Toko Berkah Nusantara</span>
-            </div>
-            <div className="mt-1 truncate text-[11px] text-zinc-400">
-              Shopee &bull; Tokopedia &bull; TikTok Shop
-            </div>
-          </div>
-
-          <nav className="mt-5 px-3">
-            <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
-              Operasional
-            </div>
-            <div className="flex flex-row gap-1 overflow-x-auto pb-2 lg:flex-col lg:pb-0">
-              <button
-                type="button"
-                onClick={() => setActiveTab("COMMAND_CENTER")}
-                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
-                  activeTab === "COMMAND_CENTER"
-                    ? "bg-[#1E3A8A] text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <LayoutDashboard className="h-4 w-4" />
-                  Ringkasan &amp; Agen AI
-                </span>
-                {pendingApprovals.length > 0 && (
-                  <span className="ml-2 rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-zinc-950">
-                    {pendingApprovals.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("CASHFLOW")}
-                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
-                  activeTab === "CASHFLOW"
-                    ? "bg-[#1E3A8A] text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Receipt className="h-4 w-4" />
-                  Buku Kas &amp; Rekap
-                </span>
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                  {db.transactions.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("INVENTORY")}
-                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
-                  activeTab === "INVENTORY"
-                    ? "bg-[#1E3A8A] text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Boxes className="h-4 w-4" />
-                  Gudang &amp; Etalase SKU
-                </span>
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                  {db.products.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("PROCUREMENT")}
-                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
-                  activeTab === "PROCUREMENT"
-                    ? "bg-[#1E3A8A] text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Truck className="h-4 w-4" />
-                  Pengadaan &amp; Email PO
-                </span>
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                  {db.purchaseOrders.length}
-                </span>
-              </button>
-
-              <div className="mt-4 mb-1.5 hidden px-2.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500 lg:block">
-                Kontrol &amp; Integrasi
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("GUARDRAILS")}
-                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
-                  activeTab === "GUARDRAILS"
-                    ? "bg-[#1E3A8A] text-white"
-                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <SlidersHorizontal className="h-4 w-4" />
-                  Batas Kendali &amp; Audit
-                </span>
-                <span className="ml-2 font-mono text-[11px] text-zinc-500">
-                  {db.auditLogs.length}
-                </span>
-              </button>
-            </div>
-          </nav>
-        </div>
-
-        {/* Discreet Sidebar Footer Telemetry */}
-        <div className="hidden border-t border-zinc-800/80 p-4 lg:block">
-          <div className="space-y-1.5 text-[11px] text-zinc-400">
-            <div className="flex items-center justify-between">
-              <span>Gemini AI</span>
-              <span className="flex items-center gap-1.5 font-mono text-zinc-200">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    runtimeInfo.geminiConfigured
-                      ? "bg-blue-400"
-                      : "bg-amber-400"
-                  }`}
-                />
-                {runtimeInfo.geminiConfigured
-                  ? runtimeInfo.geminiModel
-                  : "Lokal (Isi Key)"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Email Resend</span>
-              <span className="flex items-center gap-1.5 font-mono text-zinc-200">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    runtimeInfo.resendConfigured
-                      ? "bg-blue-400"
-                      : "bg-amber-400"
-                  }`}
-                />
-                {runtimeInfo.resendConfigured ? "Live API" : "Preview"}
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Basis Data</span>
-              <span className="font-mono text-zinc-200">
-                {runtimeInfo.supabaseConfigured ? "Supabase" : "Lokal JSON"}
-              </span>
-            </div>
-          </div>
-
+      {/* Mobile Sticky Top Header Bar */}
+      <div className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-200/90 bg-white/95 px-4 py-3 backdrop-blur-md lg:hidden">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={handleResetDemo}
-            disabled={isResetting}
-            className="mt-3.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 py-2 text-xs font-semibold text-zinc-300 transition hover:border-zinc-500 hover:text-white disabled:opacity-50"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Buka menu navigasi"
+            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50 active:scale-95"
           >
-            <RotateCcw
-              className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
-            />
-            Reset Data Simulasi
+            <Menu className="h-5 w-5" />
+            {pendingApprovals.length > 0 && (
+              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-extrabold text-white">
+                {pendingApprovals.length}
+              </span>
+            )}
+          </button>
+          <div className="flex items-center gap-2">
+            <BrandMark />
+            <div className="min-w-0 leading-tight">
+              <div className="text-sm font-extrabold tracking-tight text-slate-900">
+                Kas<span className="text-blue-600">Stok</span>
+              </div>
+              <div className="max-w-[125px] truncate text-[10px] font-medium text-slate-500">
+                {pageMeta[activeTab].title}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowAddProduct(true)}
+            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-2xs active:scale-95"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Barang</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAddCash(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 active:scale-95"
+          >
+            <Wallet className="h-3.5 w-3.5 text-blue-600" />
+            <span>Kas</span>
           </button>
         </div>
+      </div>
+
+      {/* Mobile Slide-Out Navigation Drawer (CorpCenter-inspired clean drawer) */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            onClick={() => setMobileNavOpen(false)}
+            className="fixed inset-0 bg-slate-950/45 backdrop-blur-[2px] transition-opacity"
+          />
+          <aside className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col bg-white shadow-2xl">
+            {renderSidebarInner(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Persistent Desktop Light Sidebar */}
+      <aside className="hidden shrink-0 border-r border-slate-200/90 bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col">
+        {renderSidebarInner(false)}
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="border-b border-stone-200/90 bg-white px-5 py-4 sm:px-8">
+        <header className="hidden border-b border-slate-200/80 bg-white px-6 py-4 lg:block xl:px-8">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">
+              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 {pageMeta[activeTab].title}
               </h1>
-              <p className="mt-0.5 text-xs text-zinc-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 {pageMeta[activeTab].subtitle}
               </p>
             </div>
@@ -890,26 +1003,26 @@ export function KasStokWorkspace({
               <button
                 type="button"
                 onClick={() => setShowAddProduct(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 hover:bg-stone-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/40"
               >
-                <Plus className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                <Plus className="h-3.5 w-3.5 text-blue-600" />
                 Barang Baru
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowAddCash(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 hover:bg-stone-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/40"
               >
-                <Wallet className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                <Wallet className="h-3.5 w-3.5 text-blue-600" />
                 Catat Kas
               </button>
 
-              <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50/70 px-2.5 py-1.5 sm:flex">
-                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#1E3A8A] text-[10px] font-bold text-white">
-                  SR
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5">
+                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white">
+                  KT
                 </div>
-                <span className="text-xs font-bold text-zinc-900">
+                <span className="text-xs font-bold text-slate-800">
                   {db.store.ownerName}
                 </span>
               </div>
@@ -917,7 +1030,16 @@ export function KasStokWorkspace({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-5 py-6 sm:px-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-4 pb-24 sm:px-6 lg:px-8 lg:py-6 lg:pb-24">
+          {/* Mobile Section Title */}
+          <div className="mb-3.5 lg:hidden">
+            <h1 className="text-base font-extrabold tracking-tight text-slate-900">
+              {pageMeta[activeTab].title}
+            </h1>
+            <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+              {pageMeta[activeTab].subtitle}
+            </p>
+          </div>
           {/* PROACTIVE LOW-STOCK AGENT ALERT BANNER */}
           {proactiveLowStockProduct && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 shadow-2xs">
@@ -996,96 +1118,98 @@ export function KasStokWorkspace({
             </div>
           )}
 
-          {/* KPI Metric Strip */}
-          <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                <span>Saldo Kas Aktif</span>
-                <span className="font-mono text-[10px] font-bold text-blue-900">
+          {/* KPI Metric Strip (2x2 on Mobile, 4-Column on Desktop) */}
+          <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                <span className="truncate">Saldo Kas Aktif</span>
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700">
                   AMAN
                 </span>
               </div>
-              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
                 {formatRp(db.store.cashBalanceRp)}
               </div>
               <div className="mt-2.5">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className="h-full bg-[#1E3A8A]"
+                    className="h-full rounded-full bg-blue-600"
                     style={{ width: `${reserveRatioPercent}%` }}
                   />
                 </div>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 tabular-nums">
-                  <span>Cadangan {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
-                  <span className="font-semibold text-blue-900">
-                    Siap pakai {formatRp(safeSpendableRp)}
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 tabular-nums sm:text-[11px]">
+                  <span>Min {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
+                  <span className="font-semibold text-blue-700">
+                    Bebas {formatRp(safeSpendableRp)}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                <span>Stok Perlu Restock</span>
-                <span className="h-2 w-2 rounded-full bg-rose-600" />
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                <span className="truncate">Perlu Restock</span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
               </div>
-              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
                 {criticalAndLowProducts.length}{" "}
-                <span className="text-sm font-semibold text-zinc-400">SKU</span>
+                <span className="text-xs font-semibold text-slate-400 sm:text-sm">
+                  SKU
+                </span>
               </div>
-              <div className="mt-2 text-xs text-zinc-600">
-                <strong className="text-rose-700">
+              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                <strong className="text-rose-600">
                   {
                     db.products.filter((p) => p.status === "CRITICAL_LOW")
                       .length
                   }{" "}
-                  produk kritis
+                  kritis
                 </strong>{" "}
-                berpotensi habis &lt; 2 hari
+                (&lt; 2 hari habis)
               </div>
             </div>
 
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                <span>Modal di Dead-Stock</span>
-                <span className="h-2 w-2 rounded-full bg-amber-600" />
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                <span className="truncate">Dead-Stock</span>
+                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
               </div>
-              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
                 {formatRp(deadStockLockedCapitalRp)}
               </div>
-              <div className="mt-2 text-xs text-zinc-600">
-                Tertahan pada{" "}
-                <strong className="text-zinc-900">
+              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                Tertahan di{" "}
+                <strong className="text-slate-900">
                   {deadStockProducts.length} SKU
                 </strong>{" "}
-                (&ge; 35 hari tanpa jual)
+                (&ge; 35 hr)
               </div>
             </div>
 
-            <div className="rounded-xl border border-stone-200 bg-white p-4">
-              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                <span>Otorisasi &amp; Email</span>
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                <span className="truncate">Otorisasi HITL</span>
                 <ShieldAlert
-                  className={`h-4 w-4 ${
+                  className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
                     pendingApprovals.length > 0
-                      ? "text-amber-600"
-                      : "text-zinc-400"
+                      ? "text-amber-500"
+                      : "text-slate-400"
                   }`}
                 />
               </div>
-              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
                 {pendingApprovals.length}{" "}
-                <span className="text-sm font-semibold text-zinc-400">
-                  Menunggu
+                <span className="text-xs font-semibold text-slate-400 sm:text-sm">
+                  Antrean
                 </span>
               </div>
-              <div className="mt-2 text-xs text-zinc-600">
-                <strong className="text-zinc-900">
+              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                <strong className="text-slate-900">
                   {db.purchaseOrders.length} PO
                 </strong>{" "}
                 &bull;{" "}
-                <strong className="text-zinc-900">
-                  {db.emailDispatches.length} Email Resend
+                <strong className="text-slate-900">
+                  {db.emailDispatches.length} Email
                 </strong>
               </div>
             </div>
@@ -1109,7 +1233,7 @@ export function KasStokWorkspace({
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-zinc-500">
-                        Ketik instruksi bisnis atau unggah berkas CSV - agen memecah tugas, mengeksekusi 8 tools, dan meminta izin manusia sebelum kirim PO/Email.
+                        Ketik instruksi bisnis atau unggah berkas CSV - agen memecah tugas, mengeksekusi 10 tools, dan meminta izin manusia sebelum kirim PO/Email.
                       </p>
                     </div>
 
@@ -1177,7 +1301,7 @@ export function KasStokWorkspace({
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 bg-stone-50/70 px-3 py-2">
                       <span className="text-[11px] text-zinc-500">
-                        8 Tools Aktif: Basis Data Gudang, Kas, CSV, Pemasok, PO &amp; Resend Email
+                        10 Tools Aktif: Basis Data Gudang, Kas, Mutasi, CSV, Pemasok, PO &amp; Resend Email
                       </span>
                       <button
                         type="button"
@@ -1221,7 +1345,7 @@ export function KasStokWorkspace({
               </div>
 
               {/* Right 5 Columns: HITL Approval Gate + Outgoing Email & PO Proof */}
-              <div className="space-y-5 xl:col-span-5">
+              <div id="hitl-approval-gate" className="space-y-5 xl:col-span-5">
                 <div className="rounded-xl border border-stone-200 bg-white p-5">
                   <div className="flex items-center justify-between border-b border-stone-100 pb-3">
                     <div className="flex items-center gap-2">
@@ -1237,10 +1361,10 @@ export function KasStokWorkspace({
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span
-                        className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                        className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
                           pendingApprovals.length > 0
                             ? "bg-amber-100 text-amber-900"
-                            : "bg-stone-100 text-zinc-500"
+                            : "bg-slate-100 text-slate-600"
                         }`}
                       >
                         {pendingApprovals.length} antrean
@@ -1462,7 +1586,118 @@ export function KasStokWorkspace({
               </div>
 
               {invViewMode === "TABLE" ? (
-                <div className="mt-4 overflow-x-auto">
+                <>
+                  {/* Mobile Card List (Zero Horizontal Scroll Clutter) */}
+                  <div className="mt-4 space-y-2.5 md:hidden">
+                    {filteredProducts.map((prod) => {
+                      const effectivePrice = Math.round(
+                        prod.sellingPriceRp *
+                          (1 - prod.activeDiscountPercent / 100)
+                      );
+                      const stockBarPct = Math.min(
+                        100,
+                        Math.round(
+                          (prod.currentStock / Math.max(1, prod.optimalStock)) *
+                            100
+                        )
+                      );
+                      const barColor =
+                        prod.status === "CRITICAL_LOW"
+                          ? "bg-rose-600"
+                          : prod.status === "LOW"
+                            ? "bg-amber-500"
+                            : prod.status === "DEAD_STOCK"
+                              ? "bg-indigo-400"
+                              : "bg-blue-600";
+
+                      return (
+                        <div
+                          key={prod.id}
+                          className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900">
+                                {prod.name}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[10.5px] text-slate-500">
+                                {prod.sku} &bull; {prod.category}
+                              </div>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9.5px] font-bold ${
+                                prod.status === "CRITICAL_LOW"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : prod.status === "LOW"
+                                    ? "bg-amber-50 text-amber-800"
+                                    : prod.status === "DEAD_STOCK"
+                                      ? "bg-indigo-50 text-indigo-800"
+                                      : "bg-emerald-50 text-emerald-700"
+                              }`}
+                            >
+                              {prod.status === "CRITICAL_LOW"
+                                ? "KRITIS"
+                                : prod.status === "LOW"
+                                  ? "MENIPIS"
+                                  : prod.status === "DEAD_STOCK"
+                                    ? "DEAD-STOCK"
+                                    : "AMAN"}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 grid grid-cols-2 gap-3 text-[11px] tabular-nums">
+                            <div>
+                              <div className="flex items-center justify-between">
+                                <span className="font-mono font-bold text-slate-900">
+                                  Stok: {prod.currentStock} {prod.unit}
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  min {prod.reorderPoint}
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                                <div
+                                  className={`h-full ${barColor}`}
+                                  style={{ width: `${stockBarPct}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="text-right">
+                              <div className="font-mono font-bold text-blue-700">
+                                {formatRp(effectivePrice)}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                HPP {formatRp(prod.costPriceRp)} &bull;{" "}
+                                {prod.dailySalesVelocity}/hr
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex items-center gap-2 border-t border-slate-200/70 pt-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setStockModalProduct(prod)}
+                              className="flex-1 rounded-lg bg-white py-1.5 text-center text-[11px] font-bold text-slate-800 ring-1 ring-slate-300 transition hover:bg-blue-50 hover:text-blue-700"
+                            >
+                              Catat Jual / Ubah Stok
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteProduct(prod)}
+                              title="Hapus produk"
+                              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Desktop Table */}
+                  <div className="mt-4 hidden overflow-x-auto md:block">
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-stone-200 bg-stone-50 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
                       <tr>
@@ -1604,7 +1839,8 @@ export function KasStokWorkspace({
                       })}
                     </tbody>
                   </table>
-                </div>
+                  </div>
+                </>
               ) : (
                 <div className="mt-5">
                   <div className="mb-4 rounded-lg border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs text-zinc-600">
@@ -1992,7 +2228,7 @@ export function KasStokWorkspace({
                         type="email"
                         value={testEmailTarget}
                         onChange={(e) => setTestEmailTarget(e.target.value)}
-                        placeholder="email-anda@gmail.com"
+                        placeholder="owner.demo@demo.kasstok.id"
                         className="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs"
                       />
                       <button
@@ -2007,16 +2243,12 @@ export function KasStokWorkspace({
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-zinc-600">
-                    Tip akun gratis Resend: isi{" "}
-                    <code className="font-mono font-semibold text-zinc-800">
-                      RESEND_API_KEY
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+                    Privasi data terjaga: seluruh alamat email bawaan di layar menggunakan alamat sintetis{" "}
+                    <code className="font-mono font-semibold text-slate-800">
+                      @demo.kasstok.id
                     </code>{" "}
-                    dan{" "}
-                    <code className="font-mono font-semibold text-zinc-800">
-                      RESEND_TEST_TO_EMAIL
-                    </code>{" "}
-                    di <code className="font-mono">.env.local</code> menggunakan email akun Resend Anda agar email HTML langsung masuk ke inbox Gmail.
+                    (tidak menampilkan email pribadi siapa pun). Pengiriman di mode sandbox Resend diarahkan aman di sisi server.
                   </div>
                 </div>
               </div>
@@ -2088,6 +2320,30 @@ export function KasStokWorkspace({
           )}
         </main>
       </div>
+
+      {/* Floating AI Assistant Popup (Available on Every Page - Desktop & Mobile) */}
+      <FloatingAgentChat
+        geminiConfigured={runtimeInfo.geminiConfigured}
+        geminiModel={runtimeInfo.geminiModel}
+        pendingApprovalsCount={pendingApprovals.length}
+        onAgentResponse={(updatedDb, run, newApprovals) => {
+          setDb(updatedDb);
+          setLatestRun(run);
+          if (newApprovals.length > 0) {
+            setBannerMessage(
+              `KasStok AI menyiapkan ${newApprovals.length} draf tindakan di Gerbang Persetujuan (HITL).`
+            );
+          }
+        }}
+        onJumpToApprovals={() => {
+          setActiveTab("COMMAND_CENTER");
+          setTimeout(() => {
+            document
+              .getElementById("hitl-approval-gate")
+              ?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 120);
+        }}
+      />
     </div>
   );
 }

@@ -4,7 +4,8 @@
 > **Cabang Lomba:** Software Development  
 > **Tema:** *"Agentic Era: Human-AI Collaboration in the Digital Economy"*  
 > **Tim:** Malas Ngoding - Universitas Linggabuana PGRI Sukabumi  
-> *(Muhamad Ihsan, Ade Ramadhani Putra, M Hasbi Hasbullah, Sazkia Salsabila)*
+> *(Muhamad Ihsan, Ade Ramadhani Putra, M Hasbi Hasbullah, Sazkia Salsabila)*  
+> **Live Demo (Tanpa Login):** https://kasstok-techleague.vercel.app
 
 **KasStok** adalah aplikasi web operasional harian dan agen pengadaan stok otonom (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel / toko online multi-channel di Indonesia**. Aplikasi ini menyatukan pencatatan kas & kalkulasi laba harian dari berkas CSV, manajemen gudang & etalase katalog penuh (CRUD), serta **Agen AI Otonom berbasis Google Gemini** dengan gerbang **Configurable Human-in-the-Loop (HITL)** dan pengiriman surel nyata melalui **Resend Email API**.
 
@@ -17,8 +18,9 @@
    - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas** dan mengurangi stok gudang.
 2. **Manajemen Gudang CRUD Penuh & Pratinjau Etalase Toko**
    - Mendukung penambahan barang baru, pencatatan penjualan / perubahan stok manual, tampilan margin laba (%) per SKU, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
-3. **Deteksi Proaktif & 8 Autonomous Tools (`@google/genai` Interactions API)**
-   - Saat stok turun di bawah batas minimal (*Reorder Point*) atau menerima perintah bisnis, agen memecah sub-tugas secara otonom menggunakan **8 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
+3. **Deteksi Proaktif, Floating AI Assistant & 10 Autonomous Tools (`@google/genai` Interactions API)**
+   - Tersedia baik pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman (desktop & mobile) sehingga pengguna dapat bertanya bebas atau memberi perintah operasional kapan saja.
+   - Agen memecah sub-tugas secara otonom menggunakan **10 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
 4. **Transparansi Penuh (*Jejak Eksekusi Sistem*) & Gerbang Persetujuan HITL**
    - Seluruh tahapan penalaran agen dan *payload* JSON pemanggilan *tool* ditampilkan transparan di layar.
    - Sebelum uang kas berkurang, harga etalase berubah, atau email keluar, agen **wajib berhenti** di **Gerbang Persetujuan (HITL)**. Pemilik toko dapat mengatur *Policy Guardrails*, mengedit kuantitas/diskon/alamat email (*Ubah Detail*), meminta **Revisi Ulang (*Adaptive Re-plan*)**, menolak, atau menyetujui eksekusi.
@@ -108,8 +110,8 @@ SUPABASE_SERVICE_ROLE_KEY=
 
 Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk pengujian mandiri (*smoke test*) dewan juri dan pemilih QR Poster:
 
-- **Sesi Demo Otomatis:** `Ibu Sari Rahmawati` (*Pemilik UMKM - Toko Berkah Nusantara*)
-- **Data Uji:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 3 pemasok B2B `@demo.kasstok.id`, dan buku kas simulasi).
+- **Sesi Demo Otomatis:** `Pemilik Toko (Demo)` (*Pemilik UMKM - Toko Berkah Nusantara*)
+- **Data Uji & Privasi:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 3 pemasok B2B `@demo.kasstok.id`, alamat notifikasi sintetis `owner.demo@demo.kasstok.id`, dan buku kas simulasi tanpa data pribadi nyata).
 - **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di pojok kiri bawah *sidebar* kapan saja untuk mengembalikan saldo kas (`Rp8.450.000`), stok gudang, buku kas, dan antrean persetujuan ke kondisi awal.
 
 ---

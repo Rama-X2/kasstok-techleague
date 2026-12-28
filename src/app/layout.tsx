@@ -32,7 +32,7 @@ export default function RootLayout({
       lang="id"
       className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="min-h-screen bg-[#F7F6F3] font-sans text-zinc-900 antialiased selection:bg-blue-900/15 selection:text-blue-950">
+      <body className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 antialiased selection:bg-blue-600/15 selection:text-blue-900">
         {children}
       </body>
     </html>

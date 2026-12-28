@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS guardrail_policies (
   min_safe_cash_reserve_rp BIGINT NOT NULL DEFAULT 5000000,
   max_auto_discount_percent INT NOT NULL DEFAULT 15,
   require_approval_for_external_webhook BOOLEAN NOT NULL DEFAULT TRUE,
-  alert_recipient_email TEXT NOT NULL DEFAULT 'owner.berkah@demo.kasstok.id',
+  alert_recipient_email TEXT NOT NULL DEFAULT 'owner.demo@demo.kasstok.id',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

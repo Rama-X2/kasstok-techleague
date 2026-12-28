@@ -19,8 +19,7 @@ export function computeStockStatus(p: {
 
 export function createInitialSeedDatabase(): KasStokDatabase {
   const now = new Date().toISOString();
-  const defaultAlertEmail =
-    process.env.RESEND_TEST_TO_EMAIL?.trim() || "owner.berkah@demo.kasstok.id";
+  const defaultAlertEmail = "owner.demo@demo.kasstok.id";
 
   const rawProducts: Omit<Product, "status">[] = [
     {
@@ -228,7 +227,7 @@ export function createInitialSeedDatabase(): KasStokDatabase {
   return {
     store: {
       storeName: "Toko Berkah Nusantara (Data Sintetis Demo)",
-      ownerName: "Ibu Sari Rahmawati",
+      ownerName: "Pemilik Toko (Demo)",
       ownerEmail: defaultAlertEmail,
       roleTitle: "Pemilik UMKM Omnichannel",
       businessCategory: "Ritel Fashion & Kebutuhan Harian Multi-Channel",
@@ -330,7 +329,7 @@ export function createInitialSeedDatabase(): KasStokDatabase {
         poNumber: "PO-20261220-001",
         createdAt: new Date(Date.now() - 1000 * 60 * 60 * 72).toISOString(),
         approvedAt: new Date(Date.now() - 1000 * 60 * 60 * 71).toISOString(),
-        approvedBy: "Ibu Sari Rahmawati (Human-in-the-Loop)",
+        approvedBy: "Pemilik Toko (Demo - HITL)",
         supplierId: "SUP-JKT-02",
         supplierName: "PT Metro Tekno Aksesoris",
         supplierCity: "Jakarta Barat",
@@ -362,7 +361,7 @@ export function createInitialSeedDatabase(): KasStokDatabase {
         id: "AUD-001",
         timestamp: new Date(Date.now() - 1000 * 60 * 60 * 71).toISOString(),
         actor: "HUMAN_OWNER",
-        actorLabel: "Ibu Sari Rahmawati",
+        actorLabel: "Pemilik Toko (Demo)",
         eventType: "PO_APPROVED",
         summary:
           "Menyetujui PO-20261220-001 ke PT Metro Tekno Aksesoris (Rp600.000)",

@@ -1,0 +1,468 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  Bot,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  MessageSquare,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
+import { AgentRunRecord, KasStokDatabase, PendingApproval } from "@/types/kasstok";
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  run?: AgentRunRecord;
+  triggeredApprovals?: PendingApproval[];
+}
+
+interface FloatingAgentChatProps {
+  geminiConfigured: boolean;
+  geminiModel: string;
+  pendingApprovalsCount: number;
+  onAgentResponse: (
+    updatedDb: KasStokDatabase,
+    run: AgentRunRecord,
+    newApprovals: PendingApproval[]
+  ) => void;
+  onJumpToApprovals: () => void;
+}
+
+const STARTER_CHIPS = [
+  "Cek saldo kas & stok yang kritis sekarang",
+  "Lihat riwayat mutasi Buku Kas terakhir",
+  "Audit stok kritis & siapkan PO aman kas",
+  "Cek status PO & email Resend terakhir",
+];
+
+function renderChatInline(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-900">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[11px] text-blue-700"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function ChatMarkdownBody({ content }: { content: string }) {
+  const lines = content.split("\n");
+  return (
+    <div className="space-y-1.5 text-[12.5px] leading-relaxed text-slate-700">
+      {lines.map((raw, i) => {
+        const line = raw.trim();
+        if (!line) return <div key={i} className="h-0.5" />;
+        if (line.startsWith("### ") || line.startsWith("## ")) {
+          return (
+            <div
+              key={i}
+              className="pt-1 text-[11px] font-bold uppercase tracking-wide text-blue-700"
+            >
+              {line.replace(/^#{2,3}\s+/, "")}
+            </div>
+          );
+        }
+        if (
+          line.startsWith("- ") ||
+          line.startsWith("* ") ||
+          line.startsWith("• ")
+        ) {
+          return (
+            <div key={i} className="flex gap-1.5 pl-1">
+              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-blue-500" />
+              <span>{renderChatInline(line.slice(2).trim())}</span>
+            </div>
+          );
+        }
+        return <p key={i}>{renderChatInline(line)}</p>;
+      })}
+    </div>
+  );
+}
+
+export function FloatingAgentChat({
+  geminiConfigured,
+  geminiModel,
+  pendingApprovalsCount,
+  onAgentResponse,
+  onJumpToApprovals,
+}: FloatingAgentChatProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [input, setInput] = useState("");
+  const [isSending, setIsSending] = useState(false);
+  const [lastInteractionId, setLastInteractionId] = useState<string | undefined>(
+    undefined
+  );
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: "welcome-msg",
+      role: "assistant",
+      timestamp: new Date().toISOString(),
+      content:
+        "Halo! Saya **KasStok AI**. Anda bisa bertanya apa saja tentang kas harian, stok gudang, mutasi transaksi, perbandingan pemasok, atau langsung memerintahkan pembuatan draf **Purchase Order**, **Diskon Dead-Stock**, dan **Email Resend**. Semua aksi penting tetap melewati gerbang persetujuan Anda (HITL).",
+    },
+  ]);
+
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, isOpen, isSending]);
+
+  const sendMessage = async (textOverride?: string) => {
+    const prompt = (textOverride ?? input).trim();
+    if (!prompt || isSending) return;
+
+    const userMsg: ChatMessage = {
+      id: `USR-${Date.now()}`,
+      role: "user",
+      content: prompt,
+      timestamp: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, userMsg]);
+    setInput("");
+    setIsSending(true);
+
+    try {
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          previousInteractionId: lastInteractionId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal menghubungi agen AI.");
+      }
+
+      const run = data.run as AgentRunRecord;
+      const newApprovals = (data.newApprovals as PendingApproval[]) || [];
+      if (run.interactionId) {
+        setLastInteractionId(run.interactionId);
+      }
+      onAgentResponse(data.db, run, newApprovals);
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `AI-${Date.now()}`,
+          role: "assistant",
+          content: run.finalReply,
+          timestamp: run.createdAt,
+          run,
+          triggeredApprovals: newApprovals,
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ERR-${Date.now()}`,
+          role: "assistant",
+          content: `Terjadi kendala saat menghubungi agen: ${
+            err instanceof Error ? err.message : "Silakan coba lagi."
+          }`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const resetChat = () => {
+    setLastInteractionId(undefined);
+    setMessages([
+      {
+        id: `welcome-${Date.now()}`,
+        role: "assistant",
+        timestamp: new Date().toISOString(),
+        content:
+          "Sesi percakapan baru dimulai. Silakan tanyakan kondisi kas, stok gudang, riwayat PO, atau minta saya menyusun draf pengadaan barang.",
+      },
+    ]);
+  };
+
+  return (
+    <>
+      {/* Floating Trigger Button (Bottom-Right) */}
+      {!isOpen && (
+        <button
+          type="button"
+          onClick={() => setIsOpen(true)}
+          aria-label="Buka Asisten KasStok AI"
+          className="fixed right-4 bottom-4 z-40 flex items-center gap-2.5 rounded-full bg-blue-700 px-4 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/25 transition hover:bg-blue-800 active:scale-95 sm:right-6 sm:bottom-6"
+        >
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
+          </span>
+          <MessageSquare className="h-4 w-4" />
+          <span>Tanya KasStok AI</span>
+          {pendingApprovalsCount > 0 && (
+            <span className="rounded-full bg-amber-400 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-950">
+              {pendingApprovalsCount}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Floating Chat Popup Window */}
+      {isOpen && (
+        <div className="fixed right-3 bottom-3 left-3 z-50 flex h-[560px] max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl shadow-slate-900/20 sm:right-6 sm:bottom-6 sm:left-auto sm:w-[400px]">
+          {/* Header */}
+          <div className="flex items-center justify-between border-b border-slate-200 bg-slate-900 px-4 py-3 text-white">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600">
+                <Bot className="h-4 w-4 text-white" />
+              </div>
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <span>KasStok AI Assistant</span>
+                  <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-blue-200">
+                    {geminiConfigured ? geminiModel : "Lokal"}
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-slate-300">
+                  10 Tools Aktif - Database, Kas, Gudang &amp; HITL
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={resetChat}
+                title="Mulai percakapan baru"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                title="Tutup popup chat"
+                className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Messages Body */}
+          <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/80 p-3.5">
+            {messages.map((msg) => {
+              const toolCalls =
+                msg.run?.steps.filter((s) => s.type === "TOOL_CALL") ?? [];
+              const traceOpen = Boolean(expandedTraces[msg.id]);
+
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${
+                    msg.role === "user" ? "items-end" : "items-start"
+                  }`}
+                >
+                  <div
+                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 ${
+                      msg.role === "user"
+                        ? "rounded-br-sm bg-blue-700 text-xs leading-relaxed text-white shadow-xs"
+                        : "rounded-bl-sm border border-slate-200/90 bg-white shadow-2xs"
+                    }`}
+                  >
+                    {msg.role === "user" ? (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <ChatMarkdownBody content={msg.content} />
+                    )}
+
+                    {/* Collapsible Tool Calling Execution Badge */}
+                    {toolCalls.length > 0 && (
+                      <div className="mt-2.5 border-t border-slate-100 pt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedTraces((prev) => ({
+                              ...prev,
+                              [msg.id]: !prev[msg.id],
+                            }))
+                          }
+                          className="flex items-center gap-1.5 text-[10.5px] font-semibold text-blue-700 hover:text-blue-900"
+                        >
+                          <Wrench className="h-3 w-3" />
+                          <span>
+                            {toolCalls.length} Tool Database Dieksekusi
+                          </span>
+                          {traceOpen ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                        </button>
+
+                        {traceOpen && (
+                          <div className="mt-1.5 space-y-1 rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[10px] text-slate-600">
+                            {toolCalls.map((tc) => (
+                              <div
+                                key={tc.id}
+                                className="flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate font-semibold text-slate-800">
+                                  {tc.toolName}()
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-bold ${
+                                    tc.toolCategory === "CRITICAL_WRITE"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-blue-100 text-blue-800"
+                                  }`}
+                                >
+                                  {tc.toolCategory === "CRITICAL_WRITE"
+                                    ? "HITL"
+                                    : "DB"}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Embedded HITL Approval Jump Card */}
+                    {msg.triggeredApprovals &&
+                      msg.triggeredApprovals.length > 0 && (
+                        <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 p-2.5">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              {msg.triggeredApprovals.length} Aksi Menunggu
+                              Otorisasi (HITL)
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-amber-800">
+                            {msg.triggeredApprovals[0].title}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onJumpToApprovals();
+                              setIsOpen(false);
+                            }}
+                            className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-amber-700"
+                          >
+                            <span>Tinjau &amp; Setujui di Gerbang HITL</span>
+                            <ArrowUpRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {isSending && (
+              <div className="flex items-start">
+                <div className="flex items-center gap-2 rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-2xs">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                  <span>Agen memeriksa database &amp; mengeksekusi tools...</span>
+                </div>
+              </div>
+            )}
+
+            {/* Quick Starter Chips */}
+            {messages.length <= 2 && !isSending && (
+              <div className="pt-1">
+                <div className="mb-1.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  <Sparkles className="h-3 w-3" />
+                  <span>Coba Tanya atau Perintahkan</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {STARTER_CHIPS.map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => sendMessage(chip)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-[11px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-800"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div ref={scrollEndRef} />
+          </div>
+
+          {/* Input Composer */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendMessage();
+            }}
+            className="border-t border-slate-200 bg-white p-3"
+          >
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage();
+                  }
+                }}
+                placeholder="Tanya kas, stok, PO, atau perintah restock..."
+                className="max-h-24 flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={isSending || !input.trim()}
+                aria-label="Kirim pesan ke KasStok AI"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-700 text-white transition hover:bg-blue-800 disabled:opacity-40"
+              >
+                {isSending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}

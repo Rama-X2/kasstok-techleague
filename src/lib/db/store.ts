@@ -57,26 +57,67 @@ function resolveStoreFilePath(): string {
 }
 
 function normalizeDatabase(raw: KasStokDatabase): KasStokDatabase {
-  const defaultEmail =
-    process.env.RESEND_TEST_TO_EMAIL?.trim() || "owner.berkah@demo.kasstok.id";
+  const defaultEmail = "owner.demo@demo.kasstok.id";
+  const serverSandboxEmail = process.env.RESEND_TEST_TO_EMAIL?.trim().toLowerCase();
 
-  if (!raw.store.ownerEmail) raw.store.ownerEmail = defaultEmail;
-  if (!raw.guardrails.alertRecipientEmail) {
-    raw.guardrails.alertRecipientEmail = defaultEmail;
+  const scrubPersonalEmail = (email?: string, fallback = defaultEmail): string => {
+    const clean = (email || "").trim();
+    if (!clean) return fallback;
+    if (serverSandboxEmail && clean.toLowerCase() === serverSandboxEmail) {
+      return fallback;
+    }
+    return clean;
+  };
+
+  if (!raw.store.ownerName || raw.store.ownerName === "Ibu Sari Rahmawati") {
+    raw.store.ownerName = "Pemilik Toko (Demo)";
   }
+  raw.store.ownerEmail = scrubPersonalEmail(raw.store.ownerEmail, defaultEmail);
+  raw.guardrails.alertRecipientEmail = scrubPersonalEmail(
+    raw.guardrails.alertRecipientEmail,
+    defaultEmail
+  );
+
   if (!Array.isArray(raw.emailDispatches)) raw.emailDispatches = [];
+  raw.emailDispatches = raw.emailDispatches.map((d) => ({
+    ...d,
+    to: scrubPersonalEmail(d.to, defaultEmail),
+  }));
+
   raw.suppliers = raw.suppliers.map((s) => ({
     ...s,
-    email:
-      s.email ||
-      `order.${s.id.toLowerCase().replace(/[^a-z0-9]/g, "")}@demo.kasstok.id`,
+    email: scrubPersonalEmail(
+      s.email,
+      `order.${s.id.toLowerCase().replace(/[^a-z0-9]/g, "")}@demo.kasstok.id`
+    ),
   }));
+
   raw.purchaseOrders = raw.purchaseOrders.map((po) => ({
     ...po,
-    supplierEmail: po.supplierEmail || "supplier@demo.kasstok.id",
+    approvedBy: po.approvedBy?.includes("Ibu Sari Rahmawati")
+      ? "Pemilik Toko (Demo - HITL)"
+      : po.approvedBy,
+    supplierEmail: scrubPersonalEmail(po.supplierEmail, "supplier@demo.kasstok.id"),
     emailDelivered: po.emailDelivered ?? true,
     emailMode: po.emailMode ?? "SIMULATED_EMAIL",
   }));
+
+  raw.auditLogs = raw.auditLogs.map((log) => ({
+    ...log,
+    actorLabel:
+      log.actorLabel === "Ibu Sari Rahmawati"
+        ? "Pemilik Toko (Demo)"
+        : log.actorLabel,
+    summary:
+      serverSandboxEmail && log.summary.toLowerCase().includes(serverSandboxEmail)
+        ? log.summary.replace(new RegExp(serverSandboxEmail, "gi"), defaultEmail)
+        : log.summary,
+    details:
+      serverSandboxEmail && log.details.toLowerCase().includes(serverSandboxEmail)
+        ? log.details.replace(new RegExp(serverSandboxEmail, "gi"), defaultEmail)
+        : log.details,
+  }));
+
   return raw;
 }
 

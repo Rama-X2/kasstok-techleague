@@ -28,6 +28,8 @@ export type ToolCategory = "SAFE_READ" | "SAFE_COMPUTE" | "CRITICAL_WRITE";
 export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   get_inventory_status: "SAFE_READ",
   get_cashflow_summary: "SAFE_READ",
+  get_recent_transactions: "SAFE_READ",
+  get_purchase_orders_and_emails: "SAFE_READ",
   compare_supplier_offers: "SAFE_READ",
   analyze_sales_csv_report: "SAFE_COMPUTE",
   simulate_restock_plan: "SAFE_COMPUTE",
@@ -221,6 +223,38 @@ export const AGENT_TOOL_DECLARATIONS = [
       required: ["campaign_name", "broadcast_message", "reasoning", "items"],
     },
   },
+  {
+    type: "function" as const,
+    name: "get_recent_transactions",
+    description:
+      "Membaca riwayat mutasi Buku Kas harian terbaru (pemasukan IN, pengeluaran OUT, kategori, nominal Rupiah, dan ringkasan arus kas bersih) dari basis data.",
+    parameters: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "number",
+          description: "Jumlah transaksi terbaru yang ingin dibaca (default 10, maksimal 25).",
+        },
+        type: {
+          type: "string",
+          enum: ["ALL", "IN", "OUT"],
+          description: "Filter jenis mutasi kas: ALL, IN (pemasukan), atau OUT (pengeluaran).",
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "get_purchase_orders_and_emails",
+    description:
+      "Membaca riwayat dokumen Purchase Order (PO) ke pemasok, status pengiriman Email Resend, dan daftar antrean persetujuan Human-in-the-Loop (HITL) yang sedang menunggu.",
+    parameters: {
+      type: "object",
+      properties: {},
+      required: [],
+    },
+  },
 ];
 
 export interface ToolExecutionOutcome {
@@ -364,6 +398,75 @@ export function executeAgentTool(
       result: {
         comparedProductCount: comparisons.length,
         comparisons,
+      },
+    };
+  }
+
+  if (toolName === "get_recent_transactions") {
+    const limit = Math.min(25, Math.max(1, Number(args.limit ?? 10)));
+    const typeFilter = String(args.type || "ALL");
+    const filtered = db.transactions.filter((tx) =>
+      typeFilter === "ALL" ? true : tx.type === typeFilter
+    );
+    const totalInRp = db.transactions
+      .filter((t) => t.type === "IN")
+      .reduce((acc, t) => acc + t.amountRp, 0);
+    const totalOutRp = db.transactions
+      .filter((t) => t.type === "OUT")
+      .reduce((acc, t) => acc + t.amountRp, 0);
+
+    return {
+      result: {
+        cashBalanceRp: db.store.cashBalanceRp,
+        totalTransactionCount: db.transactions.length,
+        totalInRp,
+        totalOutRp,
+        netFlowRp: totalInRp - totalOutRp,
+        recentTransactions: filtered.slice(0, limit).map((tx) => ({
+          id: tx.id,
+          timestamp: tx.timestamp,
+          type: tx.type,
+          category: tx.category,
+          amountRp: tx.amountRp,
+          description: tx.description,
+        })),
+      },
+    };
+  }
+
+  if (toolName === "get_purchase_orders_and_emails") {
+    const pendingList = db.pendingApprovals.filter(
+      (a) => a.status === "PENDING"
+    );
+    return {
+      result: {
+        pendingApprovalsCount: pendingList.length,
+        pendingApprovals: pendingList.map((a) => ({
+          id: a.id,
+          actionType: a.actionType,
+          riskLevel: a.riskLevel,
+          title: a.title,
+          totalSpendRp: a.financialImpact.totalSpendRp,
+        })),
+        purchaseOrdersCount: db.purchaseOrders.length,
+        recentPurchaseOrders: db.purchaseOrders.slice(0, 8).map((po) => ({
+          poNumber: po.poNumber,
+          supplierName: po.supplierName,
+          totalAmountRp: po.totalAmountRp,
+          status: po.status,
+          emailDelivered: po.emailDelivered,
+          emailMode: po.emailMode,
+          approvedAt: po.approvedAt,
+        })),
+        recentEmailDispatches: db.emailDispatches.slice(0, 8).map((e) => ({
+          id: e.id,
+          to: e.to,
+          subject: e.subject,
+          category: e.category,
+          delivered: e.delivered,
+          mode: e.mode,
+          sentAt: e.sentAt,
+        })),
       },
     };
   }
@@ -547,8 +650,7 @@ export function executeAgentTool(
         `Sisa kas pasca-transaksi (Rp${cashAfterRp.toLocaleString("id-ID")}) menyentuh di bawah Cadangan Kas Aman (Rp${db.guardrails.minSafeCashReserveRp.toLocaleString("id-ID")})`
       );
     }
-    const targetSupplierEmail =
-      process.env.RESEND_TEST_TO_EMAIL?.trim() || supplier.email;
+    const targetSupplierEmail = supplier.email;
 
     if (db.guardrails.requireApprovalForExternalWebhook) {
       guardrailsTriggered.push(
@@ -585,8 +687,7 @@ export function executeAgentTool(
         supplierId: supplier.id,
         supplierName: supplier.name,
         supplierCity: supplier.city,
-        supplierEmail:
-          process.env.RESEND_TEST_TO_EMAIL?.trim() || supplier.email,
+        supplierEmail: supplier.email,
         leadTimeDays: supplier.leadTimeDays,
         items: poItems,
         notes,

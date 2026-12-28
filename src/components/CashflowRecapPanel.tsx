@@ -531,7 +531,51 @@ export function CashflowRecapPanel({
           </div>
         </div>
 
-        <div className="mt-4 overflow-x-auto">
+        {/* Mobile Ledger Cards */}
+        <div className="mt-4 space-y-2.5 md:hidden">
+          {filteredTx.map((tx) => (
+            <div
+              key={tx.id}
+              className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900">
+                    {tx.category}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                    {tx.description}
+                  </div>
+                </div>
+                <div
+                  className={`shrink-0 font-mono text-xs font-extrabold tabular-nums ${
+                    tx.type === "IN" ? "text-blue-700" : "text-rose-600"
+                  }`}
+                >
+                  {tx.type === "IN" ? "+" : "-"}
+                  {formatRp(tx.amountRp)}
+                </div>
+              </div>
+              <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+                <span className="font-mono">
+                  {new Date(tx.timestamp).toLocaleString("id-ID")}
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono font-bold ${
+                    tx.type === "IN"
+                      ? "bg-blue-50 text-blue-700"
+                      : "bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  {tx.type === "IN" ? "MASUK" : "KELUAR"}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Ledger Table */}
+        <div className="mt-4 hidden overflow-x-auto md:block">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-stone-200 bg-stone-50 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
               <tr>
