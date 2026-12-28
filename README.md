@@ -1,4 +1,4 @@
-# KasStok — Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok UMKM
+# KasStok - Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok UMKM
 
 > **Tech League 2026 — Google Developer Group on Campus (GDGoC) IPB University**  
 > **Cabang Lomba:** Software Development  
