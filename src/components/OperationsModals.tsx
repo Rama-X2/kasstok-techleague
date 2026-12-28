@@ -1,0 +1,668 @@
+"use client";
+
+import React, { useState } from "react";
+import { X } from "lucide-react";
+import { Product, Supplier } from "@/types/kasstok";
+
+interface AddProductModalProps {
+  suppliers: Supplier[];
+  onClose: () => void;
+  onSubmit: (data: {
+    sku: string;
+    name: string;
+    category: string;
+    currentStock: number;
+    reorderPoint: number;
+    optimalStock: number;
+    dailySalesVelocity: number;
+    costPriceRp: number;
+    sellingPriceRp: number;
+    unit: string;
+    supplierId: string;
+  }) => Promise<void>;
+}
+
+export function AddProductModal({
+  suppliers,
+  onClose,
+  onSubmit,
+}: AddProductModalProps) {
+  const [sku, setSku] = useState("UMK-NEW-01");
+  const [name, setName] = useState("");
+  const [category, setCategory] = useState("Fashion Muslim");
+  const [currentStock, setCurrentStock] = useState(5);
+  const [reorderPoint, setReorderPoint] = useState(15);
+  const [optimalStock, setOptimalStock] = useState(40);
+  const [dailySalesVelocity, setDailySalesVelocity] = useState(3);
+  const [costPriceRp, setCostPriceRp] = useState(45000);
+  const [sellingPriceRp, setSellingPriceRp] = useState(89000);
+  const [unit, setUnit] = useState("pcs");
+  const [supplierId, setSupplierId] = useState(suppliers[0]?.id || "");
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sku.trim() || !name.trim()) return;
+    setSaving(true);
+    try {
+      await onSubmit({
+        sku,
+        name,
+        category,
+        currentStock,
+        reorderPoint,
+        optimalStock,
+        dailySalesVelocity,
+        costPriceRp,
+        sellingPriceRp,
+        unit,
+        supplierId,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]">
+      <div className="w-full max-w-lg rounded-xl border border-stone-200 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-zinc-900">
+              Tambah Barang Baru ke Gudang
+            </h3>
+            <p className="text-[11px] text-zinc-500">
+              Jika stok awal di bawah batas minimal (ROP), Agen AI langsung dapat memproses restock &amp; email Resend.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-stone-100 hover:text-zinc-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block font-semibold text-zinc-700">Kode SKU</label>
+              <input
+                required
+                value={sku}
+                onChange={(e) => setSku(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold text-zinc-700">
+                Nama Produk
+              </label>
+              <input
+                required
+                placeholder="Misal: Mukena Travel Parasut Korea (Navy)"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="block font-semibold text-zinc-700">Kategori</label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2"
+              >
+                <option>Fashion Muslim</option>
+                <option>Fashion Wanita</option>
+                <option>Kebutuhan Rumah</option>
+                <option>Aksesoris Gadget</option>
+                <option>Tas &amp; Aksesoris</option>
+                <option>Produk Kuliner/UMKM</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">Satuan</label>
+              <input
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+              />
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block font-semibold text-zinc-700">
+                Pemasok Utama
+              </label>
+              <select
+                value={supplierId}
+                onChange={(e) => setSupplierId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-2.5 py-2"
+              >
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div>
+              <label className="block font-semibold text-zinc-700">Stok Awal</label>
+              <input
+                type="number"
+                min={0}
+                value={currentStock}
+                onChange={(e) => setCurrentStock(Number(e.target.value || 0))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-2.5 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Min (ROP)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={reorderPoint}
+                onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-2.5 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">Optimal</label>
+              <input
+                type="number"
+                min={5}
+                value={optimalStock}
+                onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-2.5 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Jual / Hari
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={dailySalesVelocity}
+                onChange={(e) =>
+                  setDailySalesVelocity(Number(e.target.value || 0))
+                }
+                className="mt-1 w-full rounded-lg border border-stone-300 px-2.5 py-2 font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Harga Modal / HPP (Rp)
+              </label>
+              <input
+                type="number"
+                step={1000}
+                min={1000}
+                value={costPriceRp}
+                onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Harga Jual Etalase (Rp)
+              </label>
+              <input
+                type="number"
+                step={1000}
+                min={1000}
+                value={sellingPriceRp}
+                onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-stone-300 px-4 py-2 font-semibold text-zinc-700 hover:bg-stone-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#1E3A8A] px-4 py-2 font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+            >
+              {saving ? "Menyimpan..." : "Simpan Barang ke Gudang"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface StockActionModalProps {
+  product: Product;
+  onClose: () => void;
+  onSubmit: (data: {
+    productId: string;
+    mode: "RECORD_SALE" | "SET_STOCK" | "RESTOCK_MANUAL";
+    quantity: number;
+    channel: string;
+  }) => Promise<void>;
+}
+
+export function StockActionModal({
+  product,
+  onClose,
+  onSubmit,
+}: StockActionModalProps) {
+  const [mode, setMode] = useState<"RECORD_SALE" | "RESTOCK_MANUAL" | "SET_STOCK">(
+    "RECORD_SALE"
+  );
+  const [quantity, setQuantity] = useState(
+    Math.max(1, Math.min(product.currentStock, Math.max(1, product.currentStock - product.reorderPoint + 3)))
+  );
+  const [channel, setChannel] = useState("Shopee Mall UMKM");
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSubmit({
+        productId: product.id,
+        mode,
+        quantity,
+        channel,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]">
+      <div className="w-full max-w-md rounded-xl border border-stone-200 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-zinc-900">
+              Catat Penjualan / Ubah Stok Gudang
+            </h3>
+            <p className="text-[11px] text-zinc-500">
+              {product.name} (Stok saat ini: <strong>{product.currentStock}</strong> | Min ROP: {product.reorderPoint})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-stone-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
+          <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-stone-100 p-1">
+            {(
+              [
+                ["RECORD_SALE", "Catat Terjual"],
+                ["RESTOCK_MANUAL", "Stok Masuk"],
+                ["SET_STOCK", "Atur Stok"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setMode(k)}
+                className={`rounded-md py-1.5 font-semibold transition ${
+                  mode === k
+                    ? "bg-white text-zinc-900 shadow-2xs"
+                    : "text-zinc-500 hover:text-zinc-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <label className="block font-semibold text-zinc-700">
+              {mode === "RECORD_SALE"
+                ? `Jumlah Terjual (${product.unit})`
+                : mode === "RESTOCK_MANUAL"
+                  ? `Jumlah Stok Masuk (${product.unit})`
+                  : `Set Total Stok Baru (${product.unit})`}
+            </label>
+            <input
+              type="number"
+              min={mode === "SET_STOCK" ? 0 : 1}
+              max={mode === "RECORD_SALE" ? Math.max(1, product.currentStock) : 999}
+              value={quantity}
+              onChange={(e) => setQuantity(Number(e.target.value || 0))}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-sm font-bold"
+            />
+            {mode === "RECORD_SALE" && (
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Stok berkurang &amp; pendapatan otomatis masuk ke Saldo Kas. Jika stok turun &le; {product.reorderPoint}, peringatan proaktif Agen AI &amp; Email Resend langsung muncul!
+              </p>
+            )}
+          </div>
+
+          {mode === "RECORD_SALE" && (
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Kanal Penjualan
+              </label>
+              <select
+                value={channel}
+                onChange={(e) => setChannel(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2"
+              >
+                <option>Shopee Mall UMKM</option>
+                <option>Tokopedia</option>
+                <option>TikTok Shop</option>
+                <option>WhatsApp / Kasir Toko</option>
+              </select>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-stone-300 px-4 py-2 font-semibold text-zinc-700 hover:bg-stone-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#1E3A8A] px-4 py-2 font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+            >
+              {saving ? "Memproses..." : "Simpan Perubahan"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface AddSupplierModalProps {
+  onClose: () => void;
+  onSubmit: (data: {
+    name: string;
+    city: string;
+    email: string;
+    leadTimeDays: number;
+    paymentTerms: string;
+  }) => Promise<void>;
+}
+
+export function AddSupplierModal({ onClose, onSubmit }: AddSupplierModalProps) {
+  const [name, setName] = useState("");
+  const [city, setCity] = useState("Bandung");
+  const [email, setEmail] = useState("");
+  const [leadTimeDays, setLeadTimeDays] = useState(2);
+  const [paymentTerms, setPaymentTerms] = useState("Transfer Lunas / Tempo 7 Hari");
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim()) return;
+    setSaving(true);
+    try {
+      await onSubmit({
+        name,
+        city,
+        email,
+        leadTimeDays,
+        paymentTerms,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]">
+      <div className="w-full max-w-md rounded-xl border border-stone-200 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-zinc-900">
+              Tambah Mitra Pemasok B2B
+            </h3>
+            <p className="text-[11px] text-zinc-500">
+              Alamat email pemasok akan digunakan saat pengiriman PO melalui Resend API.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-stone-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
+          <div>
+            <label className="block font-semibold text-zinc-700">
+              Nama Perusahaan / Pemasok
+            </label>
+            <input
+              required
+              placeholder="Misal: PT Tekstil Prima Sukabumi"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-zinc-700">Kota</label>
+              <input
+                required
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700">
+                Estimasi Kirim (Hari)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={leadTimeDays}
+                onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
+                className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-zinc-700">
+              Email Penerima PO (Resend)
+            </label>
+            <input
+              required
+              type="email"
+              placeholder="order@supplier-demo.id"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-zinc-700">
+              Syarat Pembayaran
+            </label>
+            <input
+              value={paymentTerms}
+              onChange={(e) => setPaymentTerms(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-stone-300 px-4 py-2 font-semibold text-zinc-700 hover:bg-stone-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#1E3A8A] px-4 py-2 font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+            >
+              {saving ? "Menyimpan..." : "Simpan Pemasok"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface AddCashModalProps {
+  onClose: () => void;
+  onSubmit: (data: {
+    type: "IN" | "OUT";
+    category: string;
+    amountRp: number;
+    description: string;
+  }) => Promise<void>;
+}
+
+export function AddCashModal({ onClose, onSubmit }: AddCashModalProps) {
+  const [type, setType] = useState<"IN" | "OUT">("IN");
+  const [category, setCategory] = useState("Pencairan Marketplace");
+  const [amountRp, setAmountRp] = useState(1500000);
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await onSubmit({ type, category, amountRp, description });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 backdrop-blur-[1px]">
+      <div className="w-full max-w-md rounded-xl border border-stone-200 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-stone-100 px-5 py-3.5">
+          <h3 className="text-sm font-bold text-zinc-900">
+            Catat Transaksi Kas Toko
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-stone-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-stone-100 p-1">
+            <button
+              type="button"
+              onClick={() => setType("IN")}
+              className={`rounded-md py-1.5 font-semibold ${
+                type === "IN"
+                  ? "bg-white text-blue-900 shadow-2xs"
+                  : "text-zinc-500"
+              }`}
+            >
+              Kas Masuk (+)
+            </button>
+            <button
+              type="button"
+              onClick={() => setType("OUT")}
+              className={`rounded-md py-1.5 font-semibold ${
+                type === "OUT"
+                  ? "bg-white text-rose-700 shadow-2xs"
+                  : "text-zinc-500"
+              }`}
+            >
+              Kas Keluar (-)
+            </button>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-zinc-700">Nominal (Rp)</label>
+            <input
+              type="number"
+              step={50000}
+              min={1000}
+              value={amountRp}
+              onChange={(e) => setAmountRp(Number(e.target.value || 0))}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-sm font-bold"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-zinc-700">Kategori</label>
+            <input
+              required
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-zinc-700">Keterangan</label>
+            <input
+              placeholder="Misal: Settlement Shopee minggu ini / biaya sewa gudang"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-stone-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-stone-300 px-4 py-2 font-semibold text-zinc-700 hover:bg-stone-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-[#1E3A8A] px-4 py-2 font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+            >
+              {saving ? "Menyimpan..." : "Simpan Transaksi Kas"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

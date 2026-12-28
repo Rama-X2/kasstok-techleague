@@ -1,0 +1,2093 @@
+"use client";
+
+import React, { useRef, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowUpRight,
+  Boxes,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  History,
+  LayoutDashboard,
+  LayoutGrid,
+  List,
+  Mail,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Store,
+  Tag,
+  Trash2,
+  Truck,
+  Upload,
+  Wallet,
+} from "lucide-react";
+import {
+  AgentRunRecord,
+  KasStokDatabase,
+  Product,
+  PurchaseOrder,
+} from "@/types/kasstok";
+import { ApprovalGateCard } from "./ApprovalGateCard";
+import { CashflowRecapPanel } from "./CashflowRecapPanel";
+import { ExecutionTracePanel } from "./ExecutionTracePanel";
+import {
+  AddCashModal,
+  AddProductModal,
+  AddSupplierModal,
+  StockActionModal,
+} from "./OperationsModals";
+import { formatRp, openPrintablePurchaseOrder } from "@/lib/pdf-po";
+
+interface KasStokWorkspaceProps {
+  initialDb: KasStokDatabase;
+  runtimeInfo: {
+    geminiConfigured: boolean;
+    geminiModel: string;
+    resendConfigured: boolean;
+    supabaseConfigured: boolean;
+  };
+}
+
+type ActiveTab =
+  | "COMMAND_CENTER"
+  | "CASHFLOW"
+  | "INVENTORY"
+  | "PROCUREMENT"
+  | "GUARDRAILS";
+
+const SAMPLE_DAILY_CSV = `sku,qty_sold,channel
+FAS-Koko-L,4,Shopee Mall UMKM
+FAS-Pash-Htm,8,TikTok Shop
+ELK-GaN-33W,6,Tokopedia
+FAS-Tote-Kanvas,5,Shopee Mall UMKM
+EXPENSE,125000,Biaya iklan Shopee Ads & packing harian`;
+
+const QUICK_SCENARIOS = [
+  {
+    title: "Audit stok kritis & siapkan PO aman kas",
+    hint: "Bandingkan 3 pemasok, jaga cadangan kas & kirim email PO",
+    prompt:
+      "Cek barang yang stoknya kritis minggu ini, sesuaikan dengan batas aman saldo kas toko, bandingkan harga grosir supplier terbaik, lalu siapkan draf Purchase Order.",
+  },
+  {
+    title: "Kirim email peringatan stok menipis (Resend)",
+    hint: "Audit SKU di bawah batas ROP & siapkan email peringatan",
+    prompt:
+      "Cek semua barang yang stoknya menipis atau kritis saat ini lalu siapkan pengiriman email peringatan stok menipis via Resend ke pemilik toko.",
+  },
+  {
+    title: "Cairkan barang dead-stock dengan promo",
+    hint: "Hitung diskon aman di atas HPP modal & update etalase",
+    prompt:
+      "Audit produk dead-stock yang mengendap lebih dari 35 hari di gudang, hitung diskon cuci gudang yang tetap aman di atas harga modal (HPP), dan siapkan kampanye promonya.",
+  },
+  {
+    title: "Simulasi restock ketat budget Rp1,8 juta",
+    hint: "Prioritaskan SKU paling cepat habis dengan modal terbatas",
+    prompt:
+      "Saya hanya ingin belanja restock maksimal budget 1.8 juta rupiah hari ini untuk SKU paling mendesak. Tolong hitungkan dan ajukan PO ke supplier termurah.",
+  },
+];
+
+function triggerCsvDownload(filename: string, csvContent: string): void {
+  const blob = new Blob(["\uFEFF" + csvContent], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+function BrandMark() {
+  return (
+    <svg
+      width="28"
+      height="28"
+      viewBox="0 0 28 28"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <rect width="28" height="28" rx="7" fill="#1E3A8A" />
+      <path
+        d="M7.6 8.5H10.4V13.3L14.6 8.5H17.9L13.2 13.7L18.1 19.5H14.7L11.2 15.3L10.4 16.2V19.5H7.6V8.5Z"
+        fill="#FFFFFF"
+      />
+      <rect x="19.2" y="8.5" width="2.8" height="2.8" rx="0.8" fill="#F59E0B" />
+    </svg>
+  );
+}
+
+export function KasStokWorkspace({
+  initialDb,
+  runtimeInfo,
+}: KasStokWorkspaceProps) {
+  const [db, setDb] = useState<KasStokDatabase>(initialDb);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("COMMAND_CENTER");
+  const [promptInput, setPromptInput] = useState(QUICK_SCENARIOS[0].prompt);
+  const [isRunningAgent, setIsRunningAgent] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const [isTestingEmail, setIsTestingEmail] = useState(false);
+  const [latestRun, setLatestRun] = useState<AgentRunRecord | null>(
+    initialDb.agentRuns[0] ?? null
+  );
+  const [lastCreatedPo, setLastCreatedPo] = useState<PurchaseOrder | null>(
+    null
+  );
+  const [proactiveLowStockProduct, setProactiveLowStockProduct] =
+    useState<Product | null>(null);
+  const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modals
+  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [stockModalProduct, setStockModalProduct] = useState<Product | null>(
+    null
+  );
+  const [showAddSupplier, setShowAddSupplier] = useState(false);
+  const [showAddCash, setShowAddCash] = useState(false);
+
+  // Inventory filters
+  const [invFilter, setInvFilter] = useState<
+    "ALL" | "URGENT" | "DEAD_STOCK" | "HEALTHY"
+  >("ALL");
+  const [invViewMode, setInvViewMode] = useState<"TABLE" | "STOREFRONT">(
+    "TABLE"
+  );
+
+  // Guardrails & Email test state
+  const [maxAutoSpendRp, setMaxAutoSpendRp] = useState(
+    initialDb.guardrails.maxAutoSpendRp
+  );
+  const [minSafeCashReserveRp, setMinSafeCashReserveRp] = useState(
+    initialDb.guardrails.minSafeCashReserveRp
+  );
+  const [maxAutoDiscountPercent, setMaxAutoDiscountPercent] = useState(
+    initialDb.guardrails.maxAutoDiscountPercent
+  );
+  const [requireWebhookApproval, setRequireWebhookApproval] = useState(
+    initialDb.guardrails.requireApprovalForExternalWebhook
+  );
+  const [alertRecipientEmail, setAlertRecipientEmail] = useState(
+    initialDb.guardrails.alertRecipientEmail
+  );
+  const [testEmailTarget, setTestEmailTarget] = useState(
+    initialDb.guardrails.alertRecipientEmail
+  );
+  const [isSavingGuardrails, setIsSavingGuardrails] = useState(false);
+
+  const pendingApprovals = db.pendingApprovals.filter(
+    (a) => a.status === "PENDING"
+  );
+  const criticalAndLowProducts = db.products.filter(
+    (p) => p.status === "CRITICAL_LOW" || p.status === "LOW"
+  );
+  const deadStockProducts = db.products.filter((p) => p.status === "DEAD_STOCK");
+  const deadStockLockedCapitalRp = deadStockProducts.reduce(
+    (sum, p) => sum + p.currentStock * p.costPriceRp,
+    0
+  );
+  const safeSpendableRp = Math.max(
+    0,
+    db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp
+  );
+  const reserveRatioPercent =
+    db.store.cashBalanceRp > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (db.guardrails.minSafeCashReserveRp / db.store.cashBalanceRp) * 100
+          )
+        )
+      : 100;
+
+  const handleRunAgent = async (
+    overridePrompt?: string,
+    opts?: { isAdaptiveReplan?: boolean; replanReason?: string }
+  ) => {
+    const targetPrompt = (overridePrompt ?? promptInput).trim();
+    if (!targetPrompt || isRunningAgent) return;
+
+    setErrorMessage(null);
+    setBannerMessage(null);
+    setProactiveLowStockProduct(null);
+    setIsRunningAgent(true);
+    setActiveTab("COMMAND_CENTER");
+
+    try {
+      const res = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: targetPrompt,
+          previousInteractionId: latestRun?.interactionId,
+          isAdaptiveReplan: opts?.isAdaptiveReplan,
+          replanReason: opts?.replanReason,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal menjalankan analisis agen.");
+      }
+      setLatestRun(data.run);
+      setDb(data.db);
+      if (data.newApprovals?.length > 0) {
+        setBannerMessage(
+          `${data.newApprovals.length} draf keputusan bisnis siap ditinjau di Gerbang Persetujuan (HITL).`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Terjadi kesalahan jaringan."
+      );
+    } finally {
+      setIsRunningAgent(false);
+    }
+  };
+
+  const handleCsvFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const trimmed = text.trim().slice(0, 3500);
+    const composed = `Analisis berkas CSV penjualan harian berikut (${file.name}), cek SKU mana yang stoknya menjadi kritis, sesuaikan dengan batas aman kas, lalu siapkan draf PO:\n\`\`\`csv\n${trimmed}\n\`\`\``;
+    setPromptInput(composed);
+    e.target.value = "";
+    await handleRunAgent(composed);
+  };
+
+  const handleLoadSampleCsv = async () => {
+    const composed = `Analisis berkas CSV rekap pesanan marketplace hari ini, evaluasi dampaknya pada stok kritis dan kas, lalu ajukan draf PO pengadaan:\n\`\`\`csv\n${SAMPLE_DAILY_CSV}\n\`\`\``;
+    setPromptInput(composed);
+    await handleRunAgent(composed);
+  };
+
+  const handleExportInventoryCsv = () => {
+    const header =
+      "id,sku,nama_produk,kategori,stok_saat_ini,reorder_point,laju_jual_harian,hari_tanpa_jual,hpp_rp,harga_jual_rp,diskon_aktif_persen,status";
+    const rows = db.products.map(
+      (p) =>
+        `${p.id},${p.sku},"${p.name.replace(/"/g, '""')}",${p.category},${p.currentStock},${p.reorderPoint},${p.dailySalesVelocity},${p.daysSinceLastSale},${p.costPriceRp},${p.sellingPriceRp},${p.activeDiscountPercent},${p.status}`
+    );
+    triggerCsvDownload(
+      `kasstok-inventori-${new Date().toISOString().slice(0, 10)}.csv`,
+      [header, ...rows].join("\n")
+    );
+  };
+
+  const handleExportCashCsv = () => {
+    const header = "id,waktu,jenis,kategori,nominal_rp,keterangan,referensi";
+    const rows = db.transactions.map(
+      (t) =>
+        `${t.id},${t.timestamp},${t.type},"${t.category.replace(/"/g, '""')}",${t.amountRp},"${t.description.replace(/"/g, '""')}",${t.referenceId || ""}`
+    );
+    triggerCsvDownload(
+      `kasstok-buku-kas-${new Date().toISOString().slice(0, 10)}.csv`,
+      [header, ...rows].join("\n")
+    );
+  };
+
+  const handleExportAuditCsv = () => {
+    const header = "id,waktu,aktor,nama_aktor,tipe_event,ringkasan,detail,badge";
+    const rows = db.auditLogs.map(
+      (l) =>
+        `${l.id},${l.timestamp},${l.actor},"${l.actorLabel.replace(/"/g, '""')}",${l.eventType},"${l.summary.replace(/"/g, '""')}","${l.details.replace(/"/g, '""')}",${l.badge}`
+    );
+    triggerCsvDownload(
+      `kasstok-audit-log-${new Date().toISOString().slice(0, 10)}.csv`,
+      [header, ...rows].join("\n")
+    );
+  };
+
+  // CRUD handlers
+  const handleAddProduct = async (data: {
+    sku: string;
+    name: string;
+    category: string;
+    currentStock: number;
+    reorderPoint: number;
+    optimalStock: number;
+    dailySalesVelocity: number;
+    costPriceRp: number;
+    sellingPriceRp: number;
+    unit: string;
+    supplierId: string;
+  }) => {
+    setErrorMessage(null);
+    const res = await fetch("/api/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setErrorMessage(out.error || "Gagal menambah produk.");
+      return;
+    }
+    setDb(out.db);
+    if (
+      out.product.status === "CRITICAL_LOW" ||
+      out.product.status === "LOW"
+    ) {
+      setProactiveLowStockProduct(out.product);
+    } else {
+      setBannerMessage(
+        `Barang baru "${out.product.name}" (${out.product.sku}) berhasil ditambahkan ke gudang.`
+      );
+    }
+  };
+
+  const handleStockUpdate = async (data: {
+    productId: string;
+    mode: "RECORD_SALE" | "SET_STOCK" | "RESTOCK_MANUAL";
+    quantity: number;
+    channel: string;
+  }) => {
+    setErrorMessage(null);
+    const res = await fetch("/api/products", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setErrorMessage(out.error || "Gagal memperbarui stok.");
+      return;
+    }
+    setDb(out.db);
+    if (out.droppedIntoLowStock) {
+      setProactiveLowStockProduct(out.product);
+      setBannerMessage(null);
+    } else {
+      setProactiveLowStockProduct(null);
+      setBannerMessage(
+        data.mode === "RECORD_SALE"
+          ? `Penjualan ${out.product.name} tercatat! Pendapatan +${formatRp(out.saleRevenueRp)} masuk ke Saldo Kas.`
+          : `Stok ${out.product.name} diperbarui menjadi ${out.product.currentStock} ${out.product.unit}.`
+      );
+    }
+  };
+
+  const handleDeleteProduct = async (prod: Product) => {
+    if (!confirm(`Hapus "${prod.name}" dari gudang?`)) return;
+    const res = await fetch(
+      `/api/products?id=${encodeURIComponent(prod.id)}`,
+      { method: "DELETE" }
+    );
+    const out = await res.json();
+    if (res.ok) {
+      setDb(out.db);
+      setBannerMessage(`Produk "${prod.name}" dihapus dari gudang.`);
+    }
+  };
+
+  const handleAddSupplier = async (data: {
+    name: string;
+    city: string;
+    email: string;
+    leadTimeDays: number;
+    paymentTerms: string;
+  }) => {
+    setErrorMessage(null);
+    const res = await fetch("/api/suppliers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setErrorMessage(out.error || "Gagal menambah pemasok.");
+      return;
+    }
+    setDb(out.db);
+    setBannerMessage(
+      `Pemasok B2B baru "${out.supplier.name}" (${out.supplier.email}) berhasil ditambahkan.`
+    );
+  };
+
+  const handleAddCash = async (data: {
+    type: "IN" | "OUT";
+    category: string;
+    amountRp: number;
+    description: string;
+  }) => {
+    setErrorMessage(null);
+    const res = await fetch("/api/cashflow", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setErrorMessage(out.error || "Gagal mencatat transaksi kas.");
+      return;
+    }
+    setDb(out.db);
+    setBannerMessage(
+      `Transaksi ${data.type === "IN" ? "Kas Masuk" : "Kas Keluar"} senilai ${formatRp(data.amountRp)} berhasil dicatat.`
+    );
+  };
+
+  const handleResolveApproval = async (
+    payload: {
+      approvalId: string;
+      decision: "APPROVE" | "REJECT";
+      resolutionNote?: string;
+      editedRecipientEmail?: string;
+      editedPoItems?: Array<{ productId: string; quantity: number }>;
+      editedPoNotes?: string;
+      editedDiscounts?: Array<{ productId: string; discountPercent: number }>;
+      editedBroadcastMessage?: string;
+      editedAlertSubject?: string;
+      editedAlertBody?: string;
+    },
+    options?: { triggerAdaptiveReplan?: boolean; rejectedTitle?: string }
+  ) => {
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memproses keputusan otorisasi.");
+      }
+      setDb(data.db);
+
+      const emailInfo = data.emailDispatch
+        ? ` Email Resend (${data.emailDispatch.mode === "LIVE_RESEND_API" ? "Terkirim Live" : "Simulasi Preview"}) ke ${data.emailDispatch.to}.`
+        : "";
+
+      if (data.createdPo) {
+        setLastCreatedPo(data.createdPo);
+        setBannerMessage(
+          `Dokumen ${data.createdPo.poNumber} disetujui & stok diperbarui!${emailInfo}`
+        );
+      } else if (payload.decision === "APPROVE") {
+        setLastCreatedPo(null);
+        setBannerMessage(`Keputusan disetujui dan dieksekusi!${emailInfo}`);
+      } else {
+        setLastCreatedPo(null);
+        if (options?.triggerAdaptiveReplan) {
+          const feedbackReason =
+            payload.resolutionNote?.trim() ||
+            "Tekan anggaran belanja agar lebih konservatif dan aman bagi kas toko.";
+          const cleanPrompt = `Susun ulang rencana yang lebih hemat untuk: ${options.rejectedTitle || "pengadaan stok"} (${feedbackReason})`;
+          setPromptInput(cleanPrompt);
+          await handleRunAgent(cleanPrompt, {
+            isAdaptiveReplan: true,
+            replanReason: feedbackReason,
+          });
+        } else {
+          setBannerMessage(
+            "Usulan ditolak dan keputusan telah dicatat pada Jejak Audit."
+          );
+        }
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal memproses persetujuan."
+      );
+    }
+  };
+
+  const handleClearPendingQueue = async () => {
+    const res = await fetch("/api/approvals", { method: "DELETE" });
+    if (res.ok) {
+      const data = await res.json();
+      setDb(data.db);
+      setBannerMessage("Antrean draf persetujuan telah dibersihkan.");
+    }
+  };
+
+  const handleSaveGuardrails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingGuardrails(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/guardrails", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          maxAutoSpendRp,
+          minSafeCashReserveRp,
+          maxAutoDiscountPercent,
+          requireApprovalForExternalWebhook: requireWebhookApproval,
+          alertRecipientEmail,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal menyimpan kebijakan.");
+      }
+      setDb(data.db);
+      setTestEmailTarget(data.guardrails.alertRecipientEmail);
+      setBannerMessage(
+        "Kebijakan Batas Kendali & Email Notifikasi Resend berhasil disimpan."
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menyimpan kebijakan."
+      );
+    } finally {
+      setIsSavingGuardrails(false);
+    }
+  };
+
+  const handleTestResendEmail = async () => {
+    setIsTestingEmail(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/email-test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ toEmail: testEmailTarget }),
+      });
+      const data = await res.json();
+      setDb(data.db);
+      if (data.dispatch?.delivered) {
+        setBannerMessage(
+          data.dispatch.mode === "LIVE_RESEND_API"
+            ? `Email HTML peringatan stok berhasil dikirim LIVE via Resend ke ${data.dispatch.to}! Cek inbox Gmail Anda.`
+            : `Email uji dicatat pada Simulator Preview (${data.dispatch.to}). Tambahkan RESEND_API_KEY di .env.local untuk kirim ke inbox nyata.`
+        );
+      } else {
+        setErrorMessage(
+          data.dispatch?.errorDetail || "Gagal mengirim email via Resend."
+        );
+      }
+    } finally {
+      setIsTestingEmail(false);
+    }
+  };
+
+  const handleResetDemo = async () => {
+    setIsResetting(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/reset", { method: "POST" });
+      const data = await res.json();
+      setDb(data.db);
+      setLatestRun(null);
+      setLastCreatedPo(null);
+      setProactiveLowStockProduct(null);
+      setMaxAutoSpendRp(data.db.guardrails.maxAutoSpendRp);
+      setMinSafeCashReserveRp(data.db.guardrails.minSafeCashReserveRp);
+      setMaxAutoDiscountPercent(data.db.guardrails.maxAutoDiscountPercent);
+      setRequireWebhookApproval(
+        data.db.guardrails.requireApprovalForExternalWebhook
+      );
+      setAlertRecipientEmail(data.db.guardrails.alertRecipientEmail);
+      setTestEmailTarget(data.db.guardrails.alertRecipientEmail);
+      setBannerMessage(
+        "Data simulasi toko dikembalikan ke kondisi awal (Kas Rp8.450.000, 13 SKU)."
+      );
+    } finally {
+      setIsResetting(false);
+    }
+  };
+
+  const filteredProducts = db.products.filter((p) => {
+    if (invFilter === "URGENT") {
+      return p.status === "CRITICAL_LOW" || p.status === "LOW";
+    }
+    if (invFilter === "DEAD_STOCK") {
+      return p.status === "DEAD_STOCK";
+    }
+    if (invFilter === "HEALTHY") {
+      return p.status === "HEALTHY";
+    }
+    return true;
+  });
+
+  const pageMeta: Record<ActiveTab, { title: string; subtitle: string }> = {
+    COMMAND_CENTER: {
+      title: "Ringkasan Operasional & Agen AI",
+      subtitle:
+        "Kendalikan kas, stok kritis, pengiriman Email Resend, dan otorisasi Human-in-the-Loop dari satu layar.",
+    },
+    CASHFLOW: {
+      title: "Buku Kas & Rekap Harian",
+      subtitle:
+        "Unggah CSV penjualan harian untuk kalkulasi Omzet, HPP, Laba Kotor, dan kelola seluruh mutasi kas toko.",
+    },
+    INVENTORY: {
+      title: "Gudang & Etalase Katalog",
+      subtitle:
+        "Tambah barang baru, catat penjualan harian (pemicu peringatan stok menipis ke Agen AI), dan pratinjau katalog toko.",
+    },
+    PROCUREMENT: {
+      title: "Pengadaan PO, Pemasok & Log Email",
+      subtitle:
+        "Kelola mitra pemasok B2B, cetak PDF Purchase Order, dan pantau email keluar Resend API.",
+    },
+    GUARDRAILS: {
+      title: "Batas Kendali, Integrasi API & Audit",
+      subtitle:
+        "Atur ambang batas otonomi agen, alamat email notifikasi Resend, uji pengiriman, dan jejak audit.",
+    },
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#F7F6F3] lg:flex-row">
+      {/* Modals */}
+      {showAddProduct && (
+        <AddProductModal
+          suppliers={db.suppliers}
+          onClose={() => setShowAddProduct(false)}
+          onSubmit={handleAddProduct}
+        />
+      )}
+      {stockModalProduct && (
+        <StockActionModal
+          product={stockModalProduct}
+          onClose={() => setStockModalProduct(null)}
+          onSubmit={handleStockUpdate}
+        />
+      )}
+      {showAddSupplier && (
+        <AddSupplierModal
+          onClose={() => setShowAddSupplier(false)}
+          onSubmit={handleAddSupplier}
+        />
+      )}
+      {showAddCash && (
+        <AddCashModal
+          onClose={() => setShowAddCash(false)}
+          onSubmit={handleAddCash}
+        />
+      )}
+
+      {/* Persistent Left Sidebar (Obsidian Architectural Rail) */}
+      <aside className="flex w-full shrink-0 flex-col justify-between border-b border-zinc-800 bg-[#12151C] text-zinc-200 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:border-r lg:border-b-0">
+        <div>
+          <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-4">
+            <div className="flex items-center gap-2.5">
+              <BrandMark />
+              <div>
+                <div className="text-sm font-extrabold tracking-tight text-white">
+                  KasStok
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  Kas, Gudang &amp; Agen AI
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResetDemo}
+              disabled={isResetting}
+              title="Reset Data Simulasi"
+              className="rounded-lg border border-zinc-700 p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white lg:hidden"
+            >
+              <RotateCcw
+                className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
+
+          <div className="mx-3 mt-4 rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-white">
+              <Store className="h-3.5 w-3.5 text-amber-400" />
+              <span className="truncate">Toko Berkah Nusantara</span>
+            </div>
+            <div className="mt-1 truncate text-[11px] text-zinc-400">
+              Shopee &bull; Tokopedia &bull; TikTok Shop
+            </div>
+          </div>
+
+          <nav className="mt-5 px-3">
+            <div className="mb-1.5 px-2.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+              Operasional
+            </div>
+            <div className="flex flex-row gap-1 overflow-x-auto pb-2 lg:flex-col lg:pb-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab("COMMAND_CENTER")}
+                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                  activeTab === "COMMAND_CENTER"
+                    ? "bg-[#1E3A8A] text-white"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <LayoutDashboard className="h-4 w-4" />
+                  Ringkasan &amp; Agen AI
+                </span>
+                {pendingApprovals.length > 0 && (
+                  <span className="ml-2 rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-zinc-950">
+                    {pendingApprovals.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("CASHFLOW")}
+                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                  activeTab === "CASHFLOW"
+                    ? "bg-[#1E3A8A] text-white"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Receipt className="h-4 w-4" />
+                  Buku Kas &amp; Rekap
+                </span>
+                <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                  {db.transactions.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("INVENTORY")}
+                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                  activeTab === "INVENTORY"
+                    ? "bg-[#1E3A8A] text-white"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Boxes className="h-4 w-4" />
+                  Gudang &amp; Etalase SKU
+                </span>
+                <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                  {db.products.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("PROCUREMENT")}
+                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                  activeTab === "PROCUREMENT"
+                    ? "bg-[#1E3A8A] text-white"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Truck className="h-4 w-4" />
+                  Pengadaan &amp; Email PO
+                </span>
+                <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                  {db.purchaseOrders.length}
+                </span>
+              </button>
+
+              <div className="mt-4 mb-1.5 hidden px-2.5 text-[10px] font-bold uppercase tracking-widest text-zinc-500 lg:block">
+                Kontrol &amp; Integrasi
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("GUARDRAILS")}
+                className={`flex shrink-0 items-center justify-between rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                  activeTab === "GUARDRAILS"
+                    ? "bg-[#1E3A8A] text-white"
+                    : "text-zinc-400 hover:bg-zinc-800/70 hover:text-zinc-100"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="h-4 w-4" />
+                  Batas Kendali &amp; Audit
+                </span>
+                <span className="ml-2 font-mono text-[11px] text-zinc-500">
+                  {db.auditLogs.length}
+                </span>
+              </button>
+            </div>
+          </nav>
+        </div>
+
+        {/* Discreet Sidebar Footer Telemetry */}
+        <div className="hidden border-t border-zinc-800/80 p-4 lg:block">
+          <div className="space-y-1.5 text-[11px] text-zinc-400">
+            <div className="flex items-center justify-between">
+              <span>Gemini AI</span>
+              <span className="flex items-center gap-1.5 font-mono text-zinc-200">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    runtimeInfo.geminiConfigured
+                      ? "bg-blue-400"
+                      : "bg-amber-400"
+                  }`}
+                />
+                {runtimeInfo.geminiConfigured
+                  ? runtimeInfo.geminiModel
+                  : "Lokal (Isi Key)"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Email Resend</span>
+              <span className="flex items-center gap-1.5 font-mono text-zinc-200">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    runtimeInfo.resendConfigured
+                      ? "bg-blue-400"
+                      : "bg-amber-400"
+                  }`}
+                />
+                {runtimeInfo.resendConfigured ? "Live API" : "Preview"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span>Basis Data</span>
+              <span className="font-mono text-zinc-200">
+                {runtimeInfo.supabaseConfigured ? "Supabase" : "Lokal JSON"}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleResetDemo}
+            disabled={isResetting}
+            className="mt-3.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 py-2 text-xs font-semibold text-zinc-300 transition hover:border-zinc-500 hover:text-white disabled:opacity-50"
+          >
+            <RotateCcw
+              className={`h-3.5 w-3.5 ${isResetting ? "animate-spin" : ""}`}
+            />
+            Reset Data Simulasi
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="border-b border-stone-200/90 bg-white px-5 py-4 sm:px-8">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-lg font-extrabold tracking-tight text-zinc-900">
+                {pageMeta[activeTab].title}
+              </h1>
+              <p className="mt-0.5 text-xs text-zinc-500">
+                {pageMeta[activeTab].subtitle}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddProduct(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 hover:bg-stone-50"
+              >
+                <Plus className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                Barang Baru
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowAddCash(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-zinc-800 hover:bg-stone-50"
+              >
+                <Wallet className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                Catat Kas
+              </button>
+
+              <div className="hidden items-center gap-2 rounded-lg border border-stone-200 bg-stone-50/70 px-2.5 py-1.5 sm:flex">
+                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#1E3A8A] text-[10px] font-bold text-white">
+                  SR
+                </div>
+                <span className="text-xs font-bold text-zinc-900">
+                  {db.store.ownerName}
+                </span>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-6xl flex-1 px-5 py-6 sm:px-8">
+          {/* PROACTIVE LOW-STOCK AGENT ALERT BANNER */}
+          {proactiveLowStockProduct && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 shadow-2xs">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="text-xs text-amber-950">
+                  <div className="font-bold">
+                    Deteksi Proaktif: Stok &ldquo;{proactiveLowStockProduct.name}&rdquo; Menipis!
+                  </div>
+                  <div className="mt-0.5 text-amber-900/90">
+                    Tersisa{" "}
+                    <strong className="font-mono">
+                      {proactiveLowStockProduct.currentStock}{" "}
+                      {proactiveLowStockProduct.unit}
+                    </strong>{" "}
+                    (di bawah batas minimal {proactiveLowStockProduct.reorderPoint}).
+                    Biarkan Agen AI menyiapkan draf PO &amp; mengirim peringatan ke Email Resend?
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isRunningAgent}
+                  onClick={() => {
+                    const p = `Stok ${proactiveLowStockProduct.name} (${proactiveLowStockProduct.sku}) baru saja turun menjadi ${proactiveLowStockProduct.currentStock} ${proactiveLowStockProduct.unit}. Audit stok kritis sekarang, bandingkan pemasok, dan siapkan draf PO untuk dikirim ke email pemasok.`;
+                    setPromptInput(p);
+                    handleRunAgent(p);
+                  }}
+                  className="rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#172554]"
+                >
+                  Agen Siapkan PO + Email
+                </button>
+                <button
+                  type="button"
+                  disabled={isRunningAgent}
+                  onClick={() => {
+                    const p = `Stok ${proactiveLowStockProduct.name} menipis menjadi ${proactiveLowStockProduct.currentStock}. Siapkan pengiriman email peringatan stok menipis via Resend ke pemilik toko sekarang.`;
+                    setPromptInput(p);
+                    handleRunAgent(p);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Kirim Email Peringatan (Resend)
+                </button>
+              </div>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div className="mb-5 flex items-center gap-2.5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+              <span>{errorMessage}</span>
+            </div>
+          )}
+
+          {bannerMessage && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/80 px-4 py-3 text-xs font-medium text-blue-950">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1E3A8A]" />
+                <span>{bannerMessage}</span>
+              </div>
+              {lastCreatedPo && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openPrintablePurchaseOrder(lastCreatedPo, db.store)
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#172554]"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Cetak PDF {lastCreatedPo.poNumber}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* KPI Metric Strip */}
+          <section className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-xl border border-stone-200 bg-white p-4">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span>Saldo Kas Aktif</span>
+                <span className="font-mono text-[10px] font-bold text-blue-900">
+                  AMAN
+                </span>
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+                {formatRp(db.store.cashBalanceRp)}
+              </div>
+              <div className="mt-2.5">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
+                  <div
+                    className="h-full bg-[#1E3A8A]"
+                    style={{ width: `${reserveRatioPercent}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 tabular-nums">
+                  <span>Cadangan {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
+                  <span className="font-semibold text-blue-900">
+                    Siap pakai {formatRp(safeSpendableRp)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-white p-4">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span>Stok Perlu Restock</span>
+                <span className="h-2 w-2 rounded-full bg-rose-600" />
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+                {criticalAndLowProducts.length}{" "}
+                <span className="text-sm font-semibold text-zinc-400">SKU</span>
+              </div>
+              <div className="mt-2 text-xs text-zinc-600">
+                <strong className="text-rose-700">
+                  {
+                    db.products.filter((p) => p.status === "CRITICAL_LOW")
+                      .length
+                  }{" "}
+                  produk kritis
+                </strong>{" "}
+                berpotensi habis &lt; 2 hari
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-white p-4">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span>Modal di Dead-Stock</span>
+                <span className="h-2 w-2 rounded-full bg-amber-600" />
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+                {formatRp(deadStockLockedCapitalRp)}
+              </div>
+              <div className="mt-2 text-xs text-zinc-600">
+                Tertahan pada{" "}
+                <strong className="text-zinc-900">
+                  {deadStockProducts.length} SKU
+                </strong>{" "}
+                (&ge; 35 hari tanpa jual)
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-white p-4">
+              <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span>Otorisasi &amp; Email</span>
+                <ShieldAlert
+                  className={`h-4 w-4 ${
+                    pendingApprovals.length > 0
+                      ? "text-amber-600"
+                      : "text-zinc-400"
+                  }`}
+                />
+              </div>
+              <div className="mt-1.5 font-mono text-2xl font-extrabold tracking-tight text-zinc-900 tabular-nums">
+                {pendingApprovals.length}{" "}
+                <span className="text-sm font-semibold text-zinc-400">
+                  Menunggu
+                </span>
+              </div>
+              <div className="mt-2 text-xs text-zinc-600">
+                <strong className="text-zinc-900">
+                  {db.purchaseOrders.length} PO
+                </strong>{" "}
+                &bull;{" "}
+                <strong className="text-zinc-900">
+                  {db.emailDispatches.length} Email Resend
+                </strong>
+              </div>
+            </div>
+          </section>
+
+          {/* TAB 1: COMMAND CENTER & HITL GATE */}
+          {activeTab === "COMMAND_CENTER" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-12">
+              <div className="space-y-5 xl:col-span-7">
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-bold text-zinc-900">
+                          Agen AI Operasional KasStok
+                        </h2>
+                        <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-900">
+                          {runtimeInfo.geminiConfigured
+                            ? `Google Gemini (${runtimeInfo.geminiModel})`
+                            : "Mode Simulasi Lokal — Siap API Google AI Studio"}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Ketik instruksi bisnis atau unggah berkas CSV — agen memecah tugas, mengeksekusi 8 tools, dan meminta izin manusia sebelum kirim PO/Email.
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".csv,.txt"
+                        onChange={handleCsvFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={isRunningAgent}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-stone-50 disabled:opacity-50"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-zinc-500" />
+                        Unggah CSV
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRunningAgent}
+                        onClick={handleLoadSampleCsv}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 py-1.5 text-[11px] font-semibold text-blue-900 hover:bg-blue-100/70 disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        Contoh CSV
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick Scenarios */}
+                  <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {QUICK_SCENARIOS.map((sc, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={isRunningAgent}
+                        onClick={() => {
+                          setPromptInput(sc.prompt);
+                          handleRunAgent(sc.prompt);
+                        }}
+                        className="group rounded-lg border border-stone-200 bg-stone-50/60 px-3 py-2.5 text-left transition hover:border-blue-800/40 hover:bg-white disabled:opacity-50"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-bold text-zinc-800 group-hover:text-[#1E3A8A]">
+                          <span>{sc.title}</span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-zinc-400 group-hover:text-[#1E3A8A]" />
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {sc.hint}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Prompt Input */}
+                  <div className="mt-4 overflow-hidden rounded-xl border border-stone-300 bg-white focus-within:border-[#1E3A8A] focus-within:ring-2 focus-within:ring-blue-900/10">
+                    <textarea
+                      rows={3}
+                      value={promptInput}
+                      onChange={(e) => setPromptInput(e.target.value)}
+                      placeholder="Contoh: Cek barang yang stoknya kritis, kirim email peringatan lewat Resend, atau siapkan PO ke pemasok paling hemat..."
+                      className="w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-2 text-xs leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-100 bg-stone-50/70 px-3 py-2">
+                      <span className="text-[11px] text-zinc-500">
+                        8 Tools Aktif: Basis Data Gudang, Kas, CSV, Pemasok, PO &amp; Resend Email
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isRunningAgent || !promptInput.trim()}
+                        onClick={() => handleRunAgent()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181B] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#1E3A8A] disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        {isRunningAgent ? "Agen Bekerja..." : "Jalankan Agen AI"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {db.agentRuns.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3.5 py-2 text-[11px]">
+                    <span className="font-semibold text-zinc-500">
+                      Riwayat Sesi Agen:
+                    </span>
+                    {db.agentRuns.slice(0, 4).map((r, idx) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setLatestRun(r)}
+                        className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold transition ${
+                          latestRun?.id === r.id
+                            ? "bg-[#1E3A8A] text-white"
+                            : "bg-stone-100 text-zinc-600 hover:bg-stone-200"
+                        }`}
+                      >
+                        #{db.agentRuns.length - idx} ({new Date(r.createdAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <ExecutionTracePanel
+                  latestRun={latestRun}
+                  isLoading={isRunningAgent}
+                />
+              </div>
+
+              {/* Right 5 Columns: HITL Approval Gate + Outgoing Email & PO Proof */}
+              <div className="space-y-5 xl:col-span-5">
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4.5 w-4.5 text-[#1E3A8A]" />
+                      <div>
+                        <h2 className="text-sm font-bold text-zinc-900">
+                          Gerbang Persetujuan (HITL)
+                        </h2>
+                        <p className="text-[11px] text-zinc-500">
+                          Otorisasi pemilik sebelum PO/Email dikirim atau harga berubah.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                          pendingApprovals.length > 0
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-stone-100 text-zinc-500"
+                        }`}
+                      >
+                        {pendingApprovals.length} antrean
+                      </span>
+                      {pendingApprovals.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearPendingQueue}
+                          title="Bersihkan semua antrean draf"
+                          className="rounded border border-stone-200 px-2 py-0.5 text-[10px] font-semibold text-zinc-500 hover:bg-stone-100 hover:text-zinc-800"
+                        >
+                          Bersihkan
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {pendingApprovals.length === 0 ? (
+                    <div className="mt-4 rounded-lg border border-dashed border-stone-200 bg-stone-50/70 px-4 py-7 text-center">
+                      <ShieldCheck className="mx-auto mb-2 h-6 w-6 text-zinc-400" />
+                      <div className="text-xs font-bold text-zinc-700">
+                        Belum Ada Aksi Menunggu Otorisasi
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-zinc-500">
+                        Jalankan perintah di sebelah kiri atau catat penjualan pada menu Gudang hingga stok menipis untuk memicu gerbang persetujuan.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-4">
+                      {pendingApprovals.map((apr) => (
+                        <ApprovalGateCard
+                          key={apr.id}
+                          approval={apr}
+                          currentCashBalanceRp={db.store.cashBalanceRp}
+                          minSafeCashReserveRp={
+                            db.guardrails.minSafeCashReserveRp
+                          }
+                          onResolve={handleResolveApproval}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Latest Resend Emails Sent */}
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-zinc-500">
+                      <Mail className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                      Email Keluar (Resend API)
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("PROCUREMENT")}
+                      className="text-xs font-semibold text-[#1E3A8A] hover:underline"
+                    >
+                      Semua PO &amp; Email &rarr;
+                    </button>
+                  </div>
+
+                  {db.emailDispatches.length === 0 ? (
+                    <p className="mt-3 text-xs text-zinc-500">
+                      Belum ada email keluar. Setujui draf PO atau klik skenario{" "}
+                      <strong>Kirim email peringatan stok menipis</strong> untuk melihat pratinjau/pengiriman Resend di sini.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      {db.emailDispatches.slice(0, 2).map((em) => (
+                        <div
+                          key={em.id}
+                          className="rounded-lg border border-stone-200 bg-stone-50/70 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono text-[10px] font-bold text-[#1E3A8A]">
+                              {em.category} &bull;{" "}
+                              {em.mode === "LIVE_RESEND_API"
+                                ? "RESEND LIVE"
+                                : "PREVIEW LOKAL"}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                em.delivered
+                                  ? "bg-blue-50 text-blue-900"
+                                  : "bg-rose-50 text-rose-700"
+                              }`}
+                            >
+                              {em.delivered ? "TERKIRIM" : "GAGAL"}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-bold text-zinc-900">
+                            {em.subject}
+                          </div>
+                          <div className="text-[11px] text-zinc-500">
+                            Kepada:{" "}
+                            <span className="font-mono text-zinc-700">
+                              {em.to}
+                            </span>
+                          </div>
+                          {em.errorDetail && (
+                            <div className="mt-1 text-[11px] text-rose-700">
+                              {em.errorDetail}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1B: BUKU KAS & REKAP HARIAN */}
+          {activeTab === "CASHFLOW" && (
+            <CashflowRecapPanel
+              transactions={db.transactions}
+              cashBalanceRp={db.store.cashBalanceRp}
+              minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
+              onOpenAddCash={() => setShowAddCash(true)}
+              onExportCashCsv={handleExportCashCsv}
+              onSendCsvToAgent={(csvContent) => {
+                const composed = `Analisis berkas CSV rekap penjualan dan biaya harian berikut, hitung omzet/laba serta dampak stok kritis, lalu siapkan draf PO:\n\`\`\`csv\n${csvContent}\n\`\`\``;
+                setPromptInput(composed);
+                handleRunAgent(composed);
+              }}
+              onCommittedRecap={(updatedDb, newlyCritical, msg) => {
+                setDb(updatedDb);
+                setBannerMessage(msg);
+                if (newlyCritical.length > 0) {
+                  setProactiveLowStockProduct(newlyCritical[0]);
+                }
+              }}
+            />
+          )}
+
+          {/* TAB 2: INVENTORY CRUD + CUSTOMER STOREFRONT PREVIEW */}
+          {activeTab === "INVENTORY" && (
+            <div className="mt-6 rounded-xl border border-stone-200 bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ["ALL", `Semua (${db.products.length})`],
+                      [
+                        "URGENT",
+                        `Perlu Restock (${criticalAndLowProducts.length})`,
+                      ],
+                      ["DEAD_STOCK", `Dead-Stock (${deadStockProducts.length})`],
+                      [
+                        "HEALTHY",
+                        `Aman (${
+                          db.products.filter((p) => p.status === "HEALTHY")
+                            .length
+                        })`,
+                      ],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setInvFilter(key)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        invFilter === key
+                          ? "bg-[#18181B] text-white"
+                          : "bg-stone-100 text-zinc-600 hover:bg-stone-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddProduct(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#172554]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Tambah Barang
+                  </button>
+
+                  <div className="inline-flex rounded-lg border border-stone-200 bg-stone-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setInvViewMode("TABLE")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                        invViewMode === "TABLE"
+                          ? "bg-white text-zinc-900 shadow-2xs"
+                          : "text-zinc-500 hover:text-zinc-800"
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" />
+                      Tabel Gudang
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInvViewMode("STOREFRONT")}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                        invViewMode === "STOREFRONT"
+                          ? "bg-white text-zinc-900 shadow-2xs"
+                          : "text-zinc-500 hover:text-zinc-800"
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      Etalase Toko
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleExportInventoryCsv}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Ekspor CSV
+                  </button>
+                </div>
+              </div>
+
+              {invViewMode === "TABLE" ? (
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-stone-200 bg-stone-50 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                      <tr>
+                        <th className="px-3 py-2.5">Produk &amp; SKU</th>
+                        <th className="px-3 py-2.5">Level Stok vs ROP</th>
+                        <th className="px-3 py-2.5 text-center">Laju Jual</th>
+                        <th className="px-3 py-2.5 text-right">HPP Modal</th>
+                        <th className="px-3 py-2.5 text-right">Harga Jual</th>
+                        <th className="px-3 py-2.5 text-center">Status</th>
+                        <th className="px-3 py-2.5 text-right">Aksi Gudang</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100 tabular-nums">
+                      {filteredProducts.map((prod) => {
+                        const effectivePrice = Math.round(
+                          prod.sellingPriceRp *
+                            (1 - prod.activeDiscountPercent / 100)
+                        );
+                        const stockBarPct = Math.min(
+                          100,
+                          Math.round(
+                            (prod.currentStock / Math.max(1, prod.optimalStock)) *
+                              100
+                          )
+                        );
+                        const barColor =
+                          prod.status === "CRITICAL_LOW"
+                            ? "bg-rose-600"
+                            : prod.status === "LOW"
+                              ? "bg-amber-500"
+                              : prod.status === "DEAD_STOCK"
+                                ? "bg-indigo-400"
+                                : "bg-[#1E3A8A]";
+
+                        return (
+                          <tr key={prod.id} className="hover:bg-stone-50/80">
+                            <td className="px-3 py-3">
+                              <div className="font-semibold text-zinc-900">
+                                {prod.name}
+                              </div>
+                              <div className="font-mono text-[11px] text-zinc-400">
+                                {prod.sku} &bull; {prod.category}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-mono font-bold text-zinc-900">
+                                  {prod.currentStock} {prod.unit}
+                                </span>
+                                <span className="text-zinc-400">
+                                  min {prod.reorderPoint}
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-stone-200">
+                                <div
+                                  className={`h-full ${barColor}`}
+                                  style={{ width: `${stockBarPct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 text-center text-zinc-600">
+                              <div className="font-mono">
+                                {prod.dailySalesVelocity}/hr
+                              </div>
+                              {prod.daysSinceLastSale >= 15 && (
+                                <div className="text-[10px] font-semibold text-amber-800">
+                                  {prod.daysSinceLastSale} hr diam
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono text-zinc-500">
+                              {formatRp(prod.costPriceRp)}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono">
+                              <div className="font-bold text-zinc-900">
+                                {formatRp(effectivePrice)}
+                              </div>
+                              <div className="text-[10px] text-zinc-500">
+                                {prod.activeDiscountPercent > 0 ? (
+                                  <span className="font-bold text-amber-700">
+                                    Promo -{prod.activeDiscountPercent}%
+                                  </span>
+                                ) : (
+                                  <span>
+                                    Margin{" "}
+                                    {Math.round(
+                                      ((effectivePrice - prod.costPriceRp) /
+                                        Math.max(1, effectivePrice)) *
+                                        100
+                                    )}
+                                    %
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 text-center">
+                              {prod.status === "CRITICAL_LOW" && (
+                                <span className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-700">
+                                  KRITIS
+                                </span>
+                              )}
+                              {prod.status === "LOW" && (
+                                <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                                  MENIPIS
+                                </span>
+                              )}
+                              {prod.status === "DEAD_STOCK" && (
+                                <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                                  DEAD-STOCK
+                                </span>
+                              )}
+                              {prod.status === "HEALTHY" && (
+                                <span className="rounded border border-stone-200 bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-700">
+                                  AMAN
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setStockModalProduct(prod)}
+                                  className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-zinc-800 hover:border-blue-800 hover:text-[#1E3A8A]"
+                                >
+                                  Jual / Stok
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteProduct(prod)}
+                                  title="Hapus produk"
+                                  className="rounded-md border border-stone-200 p-1 text-zinc-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="mt-5">
+                  <div className="mb-4 rounded-lg border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs text-zinc-600">
+                    <strong>Pratinjau Etalase Publik — Toko Berkah Nusantara</strong>{" "}
+                    (Harga diskon dan jumlah stok terhubung langsung ke basis data gudang).
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {filteredProducts.map((prod) => {
+                      const hasDiscount = prod.activeDiscountPercent > 0;
+                      const effectivePrice = Math.round(
+                        prod.sellingPriceRp *
+                          (1 - prod.activeDiscountPercent / 100)
+                      );
+                      return (
+                        <div
+                          key={prod.id}
+                          className="flex flex-col justify-between rounded-xl border border-stone-200 bg-white p-4"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="rounded bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-600">
+                                {prod.category}
+                              </span>
+                              {hasDiscount ? (
+                                <span className="inline-flex items-center gap-1 rounded bg-amber-600 px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                                  <Tag className="h-2.5 w-2.5" />
+                                  HEMAT {prod.activeDiscountPercent}%
+                                </span>
+                              ) : prod.status === "CRITICAL_LOW" ? (
+                                <span className="font-mono text-[10px] font-bold text-rose-600">
+                                  Sisa {prod.currentStock} {prod.unit}
+                                </span>
+                              ) : (
+                                <span className="font-mono text-[10px] text-zinc-400">
+                                  Stok {prod.currentStock}
+                                </span>
+                              )}
+                            </div>
+
+                            <h3 className="mt-2.5 text-sm font-bold leading-snug text-zinc-900">
+                              {prod.name}
+                            </h3>
+                            <div className="mt-1 font-mono text-[11px] text-zinc-400">
+                              SKU: {prod.sku}
+                            </div>
+                          </div>
+
+                          <div className="mt-4 flex items-end justify-between border-t border-stone-100 pt-3 tabular-nums">
+                            <div>
+                              {hasDiscount && (
+                                <div className="font-mono text-[11px] text-zinc-400 line-through">
+                                  {formatRp(prod.sellingPriceRp)}
+                                </div>
+                              )}
+                              <div className="font-mono text-base font-extrabold text-[#1E3A8A]">
+                                {formatRp(effectivePrice)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setStockModalProduct(prod)}
+                              className="rounded-md border border-stone-300 px-2.5 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-stone-50"
+                            >
+                              Catat Beli
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: PURCHASE ORDERS, SUPPLIERS & EMAIL LOG */}
+          {activeTab === "PROCUREMENT" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-12">
+              <div className="space-y-4 xl:col-span-7">
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <h2 className="text-sm font-bold text-zinc-900">
+                    Riwayat Purchase Order (PO) Terotorisasi
+                  </h2>
+                  <p className="text-xs text-zinc-500">
+                    Setiap PO dikirim ke Email Resend pemasok dan dapat dicetak menjadi dokumen PDF resmi.
+                  </p>
+
+                  <div className="mt-4 space-y-4">
+                    {db.purchaseOrders.map((po) => (
+                      <div
+                        key={po.id}
+                        className="rounded-lg border border-stone-200 bg-stone-50/60 p-4"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-sm font-extrabold text-[#1E3A8A]">
+                                {po.poNumber}
+                              </span>
+                              <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-900">
+                                {po.status}
+                              </span>
+                              <span className="rounded border border-stone-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-zinc-600">
+                                Email: {po.emailMode === "LIVE_RESEND_API" ? "Resend Live" : "Preview"}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-xs font-bold text-zinc-800">
+                              {po.supplierName} ({po.supplierCity}) &bull;{" "}
+                              <span className="font-mono font-normal text-zinc-500">
+                                {po.supplierEmail}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-zinc-500">
+                              Validator: {po.approvedBy} &bull;{" "}
+                              {new Date(po.approvedAt).toLocaleString("id-ID")}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openPrintablePurchaseOrder(po, db.store)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181B] px-3 py-2 text-xs font-bold text-white hover:bg-[#1E3A8A]"
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            Cetak PDF PO
+                          </button>
+                        </div>
+
+                        <div className="mt-3 divide-y divide-stone-200/70 rounded-lg border border-stone-200 bg-white px-3 py-1 text-xs tabular-nums">
+                          {po.items.map((item) => (
+                            <div
+                              key={item.productId}
+                              className="flex items-center justify-between py-1.5"
+                            >
+                              <span>
+                                <strong className="text-zinc-900">
+                                  {item.productName}
+                                </strong>{" "}
+                                <span className="text-zinc-500">
+                                  ({item.quantity} &times;{" "}
+                                  {formatRp(item.unitPriceRp)})
+                                </span>
+                              </span>
+                              <span className="font-mono font-bold text-zinc-900">
+                                {formatRp(item.subtotalRp)}
+                              </span>
+                            </div>
+                          ))}
+                          <div className="flex items-center justify-between py-2 text-xs font-extrabold text-[#1E3A8A]">
+                            <span>TOTAL NILAI PO</span>
+                            <span className="font-mono text-sm">
+                              {formatRp(po.totalAmountRp)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-4 xl:col-span-5">
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold text-zinc-900">
+                        Direktori Mitra Pemasok B2B
+                      </h2>
+                      <p className="text-xs text-zinc-500">
+                        {db.suppliers.length} pemasok aktif terdaftar.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAddSupplier(true)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#172554]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Pemasok
+                    </button>
+                  </div>
+
+                  <div className="mt-4 space-y-3">
+                    {db.suppliers.map((sup) => (
+                      <div
+                        key={sup.id}
+                        className="rounded-lg border border-stone-200 p-3.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="text-xs font-bold text-zinc-900">
+                            {sup.name}
+                          </div>
+                          <span className="rounded bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-bold text-blue-900">
+                            Skor {sup.reliabilityScore}%
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[11px] text-zinc-500">
+                          {sup.city} &bull; Kirim {sup.leadTimeDays} hr &bull;{" "}
+                          <span className="font-mono text-zinc-700">
+                            {sup.email}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 text-[11px] text-zinc-600">
+                          {sup.offers.length} SKU katalog &bull; {sup.paymentTerms}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Full Email Dispatch History */}
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <h2 className="text-sm font-bold text-zinc-900">
+                    Riwayat Email Terkirim (Resend)
+                  </h2>
+                  {db.emailDispatches.length === 0 ? (
+                    <p className="mt-2 text-xs text-zinc-500">
+                      Belum ada email yang dikirim pada sesi ini.
+                    </p>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      {db.emailDispatches.slice(0, 6).map((em) => (
+                        <div
+                          key={em.id}
+                          className="rounded-lg border border-stone-200 bg-stone-50/60 p-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[10px] font-bold text-[#1E3A8A]">
+                              {em.category} ({em.mode === "LIVE_RESEND_API" ? "LIVE" : "PREVIEW"})
+                            </span>
+                            <span className="font-mono text-[10px] text-zinc-400">
+                              {new Date(em.sentAt).toLocaleTimeString("id-ID")}
+                            </span>
+                          </div>
+                          <div className="mt-1 font-semibold text-zinc-900">
+                            {em.subject}
+                          </div>
+                          <div className="font-mono text-[11px] text-zinc-500">
+                            To: {em.to}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: POLICY GUARDRAILS, API INTEGRATIONS & AUDIT LOG */}
+          {activeTab === "GUARDRAILS" && (
+            <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-12">
+              <div className="space-y-4 xl:col-span-5">
+                <form
+                  onSubmit={handleSaveGuardrails}
+                  className="rounded-xl border border-stone-200 bg-white p-5"
+                >
+                  <div className="border-b border-stone-100 pb-3">
+                    <h2 className="text-sm font-bold text-zinc-900">
+                      Kebijakan Batas Kendali (Policy Guardrails)
+                    </h2>
+                    <p className="text-[11px] text-zinc-500">
+                      Tentukan batas transaksi dan email tujuan notifikasi Resend.
+                    </p>
+                  </div>
+
+                  <div className="mt-4 space-y-3.5 text-xs">
+                    <div>
+                      <label className="block font-bold text-zinc-700">
+                        Email Penerima Peringatan Stok Menipis (Resend)
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={alertRecipientEmail}
+                        onChange={(e) => setAlertRecipientEmail(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-zinc-700">
+                        Batas Maksimal Belanja Tanpa Izin (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        step={100000}
+                        min={0}
+                        value={maxAutoSpendRp}
+                        onChange={(e) =>
+                          setMaxAutoSpendRp(Number(e.target.value || 0))
+                        }
+                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-zinc-700">
+                        Cadangan Kas Aman Minimal Toko (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        step={250000}
+                        min={0}
+                        value={minSafeCashReserveRp}
+                        onChange={(e) =>
+                          setMinSafeCashReserveRp(Number(e.target.value || 0))
+                        }
+                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-zinc-700">
+                        Batas Diskon Promo Otomatis (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={60}
+                        value={maxAutoDiscountPercent}
+                        onChange={(e) =>
+                          setMaxAutoDiscountPercent(Number(e.target.value || 0))
+                        }
+                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                      />
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-stone-200 bg-stone-50 p-3">
+                      <input
+                        type="checkbox"
+                        checked={requireWebhookApproval}
+                        onChange={(e) =>
+                          setRequireWebhookApproval(e.target.checked)
+                        }
+                        className="mt-0.5 h-4 w-4 accent-[#1E3A8A]"
+                      />
+                      <div>
+                        <div className="font-bold text-zinc-800">
+                          Wajib Otorisasi Manusia untuk Pengiriman Email (Resend)
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          Pengiriman PO, email peringatan stok, dan promosi melalui Resend API tidak dapat dikirim tanpa klik Setujui.
+                        </div>
+                      </div>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={isSavingGuardrails}
+                      className="w-full rounded-lg bg-[#1E3A8A] py-2.5 text-xs font-bold text-white transition hover:bg-[#172554] disabled:opacity-50"
+                    >
+                      {isSavingGuardrails
+                        ? "Menyimpan..."
+                        : "Simpan Kebijakan Kendali"}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Resend Email Diagnostics */}
+                <div className="space-y-3 rounded-xl border border-stone-200 bg-white p-5 text-xs">
+                  <div className="border-b border-stone-100 pb-2.5">
+                    <h3 className="font-bold text-zinc-900">
+                      Uji Integrasi Email Resend &amp; API Eksternal
+                    </h3>
+                    <p className="mt-0.5 text-[11px] text-zinc-500">
+                      Status Resend:{" "}
+                      <strong className="font-mono text-[#1E3A8A]">
+                        {runtimeInfo.resendConfigured
+                          ? "LIVE API AKTIF"
+                          : "Mode Preview (Isi RESEND_API_KEY di .env.local)"}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-zinc-700">
+                      Kirim Email Uji Peringatan Stok ke:
+                    </label>
+                    <div className="mt-1.5 flex gap-2">
+                      <input
+                        type="email"
+                        value={testEmailTarget}
+                        onChange={(e) => setTestEmailTarget(e.target.value)}
+                        placeholder="email-anda@gmail.com"
+                        className="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={isTestingEmail || !testEmailTarget.trim()}
+                        onClick={handleTestResendEmail}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 py-2 font-bold text-white hover:bg-[#1E3A8A] disabled:opacity-50"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        {isTestingEmail ? "Mengirim..." : "Tes Resend"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-[11px] text-zinc-600">
+                    Tip akun gratis Resend: isi{" "}
+                    <code className="font-mono font-semibold text-zinc-800">
+                      RESEND_API_KEY
+                    </code>{" "}
+                    dan{" "}
+                    <code className="font-mono font-semibold text-zinc-800">
+                      RESEND_TEST_TO_EMAIL
+                    </code>{" "}
+                    di <code className="font-mono">.env.local</code> menggunakan email akun Resend Anda agar email HTML langsung masuk ke inbox Gmail.
+                  </div>
+                </div>
+              </div>
+
+              {/* Immutable Audit Log */}
+              <div className="xl:col-span-7">
+                <div className="rounded-xl border border-stone-200 bg-white p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <History className="h-4.5 w-4.5 text-zinc-700" />
+                      <div>
+                        <h2 className="text-sm font-bold text-zinc-900">
+                          Jejak Audit Kolaborasi (Immutable Audit Log)
+                        </h2>
+                        <p className="text-[11px] text-zinc-500">
+                          Merekam seluruh transaksi CRUD gudang, penalaran agen AI, dan pengiriman email.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleExportAuditCsv}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Ekspor CSV
+                    </button>
+                  </div>
+
+                  <div className="mt-4 divide-y divide-stone-100">
+                    {db.auditLogs.map((log) => (
+                      <div key={log.id} className="py-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                log.badge === "APPROVED"
+                                  ? "bg-blue-50 text-blue-900"
+                                  : log.badge === "REJECTED"
+                                    ? "bg-rose-50 text-rose-800"
+                                    : log.badge === "GUARDED"
+                                      ? "bg-amber-50 text-amber-900"
+                                      : "bg-stone-100 text-zinc-700"
+                              }`}
+                            >
+                              {log.actor}
+                            </span>
+                            <span className="font-bold text-zinc-900">
+                              {log.actorLabel}
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            {new Date(log.timestamp).toLocaleString("id-ID")}
+                          </span>
+                        </div>
+                        <div className="mt-1 font-medium text-zinc-800">
+                          {log.summary}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {log.details}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

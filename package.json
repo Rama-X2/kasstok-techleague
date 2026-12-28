@@ -1,0 +1,30 @@
+{
+  "name": "kasstok",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KasStok — Sistem Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok Aman Kas Berbasis Human-in-the-Loop untuk UMKM (Tech League 2026 GDGoC IPB - Tim Malas Ngoding)",
+  "license": "MIT",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "latest",
+    "@supabase/supabase-js": "^2.49.1",
+    "lucide-react": "^0.475.0",
+    "next": "^15.2.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.9",
+    "@types/node": "^22.13.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "tailwindcss": "^4.0.9",
+    "typescript": "^5.8.2"
+  }
+}

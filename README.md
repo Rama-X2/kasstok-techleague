@@ -1,0 +1,121 @@
+# KasStok — Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok UMKM
+
+> **Tech League 2026 — Google Developer Group on Campus (GDGoC) IPB University**  
+> **Cabang Lomba:** Software Development  
+> **Tema:** *"Agentic Era: Human-AI Collaboration in the Digital Economy"*  
+> **Tim:** Malas Ngoding — Universitas Linggabuana PGRI Sukabumi  
+> *(Muhamad Ihsan, Ade Ramadhani Putra, Hasbi, Sazkia)*
+
+**KasStok** adalah aplikasi web operasional harian dan agen pengadaan stok otonom (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel / toko online multi-channel di Indonesia**. Aplikasi ini menyatukan pencatatan kas & kalkulasi laba harian dari berkas CSV, manajemen gudang & etalase katalog penuh (CRUD), serta **Agen AI Otonom berbasis Google Gemini** dengan gerbang **Configurable Human-in-the-Loop (HITL)** dan pengiriman surel nyata melalui **Resend Email API**.
+
+---
+
+## Key Features
+
+1. **Buku Kas & Kalkulator Rekap CSV Harian**
+   - Pemilik toko dapat mengunggah berkas `.csv` rekap penjualan dan biaya operasional harian (tersedia tombol *Unduh Template CSV* dan *Muat Contoh CSV*).
+   - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas** dan mengurangi stok gudang.
+2. **Manajemen Gudang CRUD Penuh & Pratinjau Etalase Toko**
+   - Mendukung penambahan barang baru, pencatatan penjualan / perubahan stok manual, tampilan margin laba (%) per SKU, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
+3. **Deteksi Proaktif & 8 Autonomous Tools (`@google/genai` Interactions API)**
+   - Saat stok turun di bawah batas minimal (*Reorder Point*) atau menerima perintah bisnis, agen memecah sub-tugas secara otonom menggunakan **8 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
+4. **Transparansi Penuh (*Jejak Eksekusi Sistem*) & Gerbang Persetujuan HITL**
+   - Seluruh tahapan penalaran agen dan *payload* JSON pemanggilan *tool* ditampilkan transparan di layar.
+   - Sebelum uang kas berkurang, harga etalase berubah, atau email keluar, agen **wajib berhenti** di **Gerbang Persetujuan (HITL)**. Pemilik toko dapat mengatur *Policy Guardrails*, mengedit kuantitas/diskon/alamat email (*Ubah Detail*), meminta **Revisi Ulang (*Adaptive Re-plan*)**, menolak, atau menyetujui eksekusi.
+5. **Aksi Eksternal Nyata (Resend Email API, PDF PO & Ekspor CSV)**
+   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** siap cetak, mengekspor `.csv` (Inventori, Buku Kas, Audit Log), dan merekam ke **Immutable Audit Log**.
+
+---
+
+## Tech Stack
+
+| Komponen | Teknologi & Versi | Lisensi |
+| :--- | :--- | :--- |
+| **Fullstack Framework** | Next.js `15.5.31` (App Router, React `19.3.1`) | MIT License |
+| **Bahasa Pemrograman** | TypeScript `5.9.3` (Runtime Node.js `v24`) | Apache-2.0 License |
+| **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-helium` / `gemini-4-hydrogen` via Google AI Studio) | Apache-2.0 License |
+| **External Email API** | Resend Email HTTP API (`POST https://api.resend.com/emails`) | Public REST API |
+| **Styling & Icons** | Tailwind CSS `4.3.5` + `lucide-react` `0.475.0` | MIT / ISC License |
+| **Database Layer** | Persistent JSON Store + Supabase PostgreSQL (`@supabase/supabase-js` `2.121.0`, skema di `supabase/schema.sql`) | MIT License |
+| **Deployment** | Vercel + GitHub Public Repository | Free Tier |
+
+---
+
+## System Prerequisites
+
+- **Node.js** versi `>= 20.0.0` (direkomendasikan LTS / v22 / v24)
+- **npm** versi `>= 10.0.0`
+- *(Opsional)* **Google Gemini API Key** gratis dari [Google AI Studio](https://aistudio.google.com/apikey) untuk mode penalaran LLM langsung (tersedia *Local Deterministic Tool Runner* agar tetap dapat diuji penuh secara instan).
+- *(Opsional)* **Resend API Key** gratis (3.000 email/bulan di [resend.com/api-keys](https://resend.com/api-keys)) untuk pengiriman email HTML nyata ke kotak masuk.
+
+---
+
+## Environment Variables
+
+Salin berkas `.env.example` menjadi `.env.local` pada direktori utama proyek *(jangan unggah `.env.local` ke GitHub)*:
+
+```env
+# 1. Google Gemini API (Gratis dari Google AI Studio)
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-helium
+
+# 2. Resend Email API (Gratis 3.000 email/bulan di https://resend.com/api-keys)
+RESEND_API_KEY=re_your_resend_api_key
+RESEND_FROM_EMAIL=KasStok <onboarding@resend.dev>
+RESEND_TEST_TO_EMAIL=your_email@gmail.com
+
+# 3. Opsional: Supabase PostgreSQL Cloud
+NEXT_PUBLIC_SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+```
+
+---
+
+## Getting Started
+
+1. **Clone repositori ini:**
+   ```bash
+   git clone https://github.com/Rama-X2/kasstok-techleague.git
+   cd kasstok-techleague
+   ```
+2. **Instal seluruh pustaka (*dependencies*):**
+   ```bash
+   npm install
+   ```
+3. **Konfigurasi environment (opsional untuk mode live Gemini & Resend):**
+   ```bash
+   cp .env.example .env.local
+   ```
+4. **Jalankan server pengembangan:**
+   ```bash
+   npm run dev
+   ```
+5. Buka `http://localhost:3000` pada peramban (*browser*).
+
+---
+
+## Usage Example
+
+1. Buka **KasStok** (langsung masuk ke sesi demo UMKM **Toko Berkah Nusantara** tanpa hambatan login).
+2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh CSV** → klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional → klik **Bukukan ke Buku Kas & Kurangi Stok**.
+3. Jika ada barang turun ke level kritis, klik tombol pada banner peringatan proaktif (atau buka menu **Ringkasan & Agen AI** lalu klik **"Audit stok kritis & siapkan PO aman kas"** atau **"Kirim email peringatan stok menipis (Resend)"**).
+4. Periksa **Jejak Eksekusi Sistem** (klik **Payload** pada tiap langkah untuk melihat argumen & respons JSON basis data).
+5. Pada kolom kanan **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail** (ubah kuantitas atau alamat email tujuan Resend), coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** → unduh **PDF Purchase Order** dan periksa riwayat pengiriman di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
+
+---
+
+## Demo Credentials
+
+Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk pengujian mandiri (*smoke test*) dewan juri dan pemilih QR Poster:
+
+- **Sesi Demo Otomatis:** `Ibu Sari Rahmawati` (*Pemilik UMKM — Toko Berkah Nusantara*)
+- **Data Uji:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 3 pemasok B2B `@demo.kasstok.id`, dan buku kas simulasi).
+- **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di pojok kiri bawah *sidebar* kapan saja untuk mengembalikan saldo kas (`Rp8.450.000`), stok gudang, buku kas, dan antrean persetujuan ke kondisi awal.
+
+---
+
+## License & Acknowledgments
+
+- Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) — Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
+- **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam proses pengembangan perangkat lunak ini, tim memanfaatkan asisten pengkodean AI (**Google Antigravity** dan **Google Gemini**) sebagai alat bantu *brainstorming* arsitektur, penyusunan komponen kode, *debugging*, dan perapihan dokumentasi. Seluruh logika produk, skenario bisnis UMKM, serta validasi sistem dikendalikan oleh anggota tim.
+- Pustaka pihak ketiga (*Next.js, React, Google Gen AI SDK, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API*) digunakan sesuai lisensi masing-masing.
