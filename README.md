@@ -4,7 +4,7 @@
 > **Cabang Lomba:** Software Development  
 > **Tema:** *"Agentic Era: Human-AI Collaboration in the Digital Economy"*  
 > **Tim:** Malas Ngoding - Universitas Linggabuana PGRI Sukabumi  
-> *(Muhamad Ihsan, Ade Ramadhani Putra, Hasbi, Sazkia)*
+> *(Muhamad Ihsan, Ade Ramadhani Putra, M Hasbi Hasbullah, Sazkia Salsabila)*
 
 **KasStok** adalah aplikasi web operasional harian dan agen pengadaan stok otonom (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel / toko online multi-channel di Indonesia**. Aplikasi ini menyatukan pencatatan kas & kalkulasi laba harian dari berkas CSV, manajemen gudang & etalase katalog penuh (CRUD), serta **Agen AI Otonom berbasis Google Gemini** dengan gerbang **Configurable Human-in-the-Loop (HITL)** dan pengiriman surel nyata melalui **Resend Email API**.
 
