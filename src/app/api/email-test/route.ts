@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
       recommendedSupplier: db.suppliers[0]?.name || "Mitra Grosir Utama",
     }));
 
-  const subject = `[Uji Resend] Peringatan ${urgentItems.length} SKU Stok Menipis — ${db.store.storeName}`;
+  const subject = `[Uji Resend] Peringatan ${urgentItems.length} SKU Stok Menipis - ${db.store.storeName}`;
   const bodyNote =
     "Ini adalah email diagnostik dari KasStok untuk memastikan integrasi Resend Email API berjalan lancar saat stok barang menipis atau Purchase Order disetujui.";
 

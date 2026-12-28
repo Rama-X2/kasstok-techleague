@@ -17,7 +17,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "KasStok — Operasional Kas Harian, Gudang & Pengadaan AI UMKM",
+  title: "KasStok - Operasional Kas Harian, Gudang & Pengadaan AI UMKM",
   description:
     "Platform manajemen buku kas harian, inventori gudang, dan agen AI pengadaan stok aman kas berbasis Human-in-the-Loop untuk UMKM ritel omnichannel Indonesia.",
 };

@@ -571,7 +571,7 @@ export function executeAgentTool(
     const pending = addPendingApproval({
       actionType: "CREATE_AND_SEND_PO",
       riskLevel,
-      title: `Purchase Order ke ${supplier.name} (${poItems.length} SKU — Rp${totalSpendRp.toLocaleString("id-ID")})`,
+      title: `Purchase Order ke ${supplier.name} (${poItems.length} SKU - Rp${totalSpendRp.toLocaleString("id-ID")})`,
       agentReasoning: reasoning,
       guardrailsTriggered,
       financialImpact: {
@@ -653,7 +653,7 @@ export function executeAgentTool(
       db.guardrails.alertRecipientEmail;
     const subject =
       String(args.subject || "").trim() ||
-      `[Peringatan Stok Menipis] ${alertItems.length} SKU Perlu Segera Restock — ${db.store.storeName}`;
+      `[Peringatan Stok Menipis] ${alertItems.length} SKU Perlu Segera Restock - ${db.store.storeName}`;
     const bodyNote =
       String(args.body_note || "").trim() ||
       `Agen KasStok mendeteksi ${alertItems.length} produk yang stoknya sudah turun di bawah batas minimum (Reorder Point). Harap segera jadwalkan restock agar tidak terjadi kehabisan stok.`;
@@ -781,7 +781,7 @@ export function executeAgentTool(
     const pending = addPendingApproval({
       actionType: "APPLY_DEADSTOCK_DISCOUNT",
       riskLevel: hasNegativeMargin ? "CRITICAL" : "HIGH",
-      title: `${campaignName} (${plans.length} SKU — Maks Diskon ${maxProposedPct}%)`,
+      title: `${campaignName} (${plans.length} SKU - Maks Diskon ${maxProposedPct}%)`,
       agentReasoning: reasoning,
       guardrailsTriggered,
       financialImpact: {
@@ -925,7 +925,7 @@ export async function resolvePendingApproval(
     const lines = updatedItems
       .map(
         (i, idx) =>
-          `${idx + 1}. ${i.productName} (${i.sku}) — ${i.quantity} pcs x Rp${i.unitPriceRp.toLocaleString("id-ID")} = Rp${i.subtotalRp.toLocaleString("id-ID")}`
+          `${idx + 1}. ${i.productName} (${i.sku}) - ${i.quantity} pcs x Rp${i.unitPriceRp.toLocaleString("id-ID")} = Rp${i.subtotalRp.toLocaleString("id-ID")}`
       )
       .join("\n");
 
@@ -935,7 +935,7 @@ export async function resolvePendingApproval(
     ).padStart(3, "0")}`;
 
     const messageText = [
-      `PURCHASE ORDER RESMI (${nextPoPreviewNumber}) — ${db.store.storeName}`,
+      `PURCHASE ORDER RESMI (${nextPoPreviewNumber}) - ${db.store.storeName}`,
       `Kepada: ${approval.payload.supplierName} (${approval.payload.supplierCity})`,
       `Email Pemasok: ${finalEmail}`,
       `----------------------------------------`,
@@ -1038,7 +1038,7 @@ export async function resolvePendingApproval(
       `----------------------------------------`,
       ...payload.items.map(
         (i) =>
-          `• ${i.productName} (${i.sku}): Sisa ${i.currentStock} / min ${i.reorderPoint} (Est. habis ${i.estimatedDaysLeft} hr) — Pemasok: ${i.recommendedSupplier}`
+          `• ${i.productName} (${i.sku}): Sisa ${i.currentStock} / min ${i.reorderPoint} (Est. habis ${i.estimatedDaysLeft} hr) - Pemasok: ${i.recommendedSupplier}`
       ),
     ].join("\n");
 
@@ -1127,7 +1127,7 @@ export async function resolvePendingApproval(
   }
 
   const promoText = [
-    `KAMPANYE PROMO AKTIF — ${payload.campaignName}`,
+    `KAMPANYE PROMO AKTIF - ${payload.campaignName}`,
     finalBroadcast,
     `----------------------------------------`,
     ...updatedPlans.map(
@@ -1150,7 +1150,7 @@ export async function resolvePendingApproval(
           ${updatedPlans
             .map(
               (p) =>
-                `<li><strong>${p.productName}</strong> — Diskon <strong>${p.proposedDiscountPercent}%</strong> (<s>Rp${p.originalPriceRp.toLocaleString("id-ID")}</s> &rarr; <strong style="color:#1e3a8a;">Rp${p.discountedPriceRp.toLocaleString("id-ID")}</strong>)</li>`
+                `<li><strong>${p.productName}</strong> - Diskon <strong>${p.proposedDiscountPercent}%</strong> (<s>Rp${p.originalPriceRp.toLocaleString("id-ID")}</s> &rarr; <strong style="color:#1e3a8a;">Rp${p.discountedPriceRp.toLocaleString("id-ID")}</strong>)</li>`
             )
             .join("")}
         </ul>
@@ -1159,7 +1159,7 @@ export async function resolvePendingApproval(
 
   const emailDispatch = await sendResendEmail({
     to: finalEmail,
-    subject: `[Promo Aktif] ${payload.campaignName} — ${db.store.storeName}`,
+    subject: `[Promo Aktif] ${payload.campaignName} - ${db.store.storeName}`,
     html: promoHtml,
     textPreview: promoText,
     category: "PROMO_CAMPAIGN",

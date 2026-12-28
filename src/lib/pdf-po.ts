@@ -144,7 +144,7 @@ export function openPrintablePurchaseOrder(
     </div>
     <div class="box">
       <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;color:#1e3a8a;margin-bottom:6px;">MITRA PEMASOK (SUPPLIER)</div>
-      <div><strong>${po.supplierName}</strong> — ${po.supplierCity}</div>
+      <div><strong>${po.supplierName}</strong> - ${po.supplierCity}</div>
       <div>Kontak Email: <span style="font-family:monospace;">${po.supplierEmail}</span></div>
       <div style="color:#52525b;">Estimasi Pengiriman: ${po.leadTimeDays} Hari Kerja</div>
     </div>
@@ -186,7 +186,7 @@ export function openPrintablePurchaseOrder(
   </div>
 
   <div class="footer">
-    <div>KasStok Operations &mdash; Data Sintetis Demo Tech League 2026</div>
+    <div>KasStok Operations - Data Sintetis Demo Tech League 2026</div>
     <div>Validator: <strong>${po.approvedBy}</strong></div>
   </div>
 </body>

@@ -1,5 +1,5 @@
 -- ============================================================================
--- KasStok — Skema Basis Data PostgreSQL (Supabase Cloud Ready)
+-- KasStok - Skema Basis Data PostgreSQL (Supabase Cloud Ready)
 -- Tech League 2026 GDGoC IPB University | Tim Malas Ngoding
 -- ============================================================================
 

@@ -1105,11 +1105,11 @@ export function KasStokWorkspace({
                         <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-900">
                           {runtimeInfo.geminiConfigured
                             ? `Google Gemini (${runtimeInfo.geminiModel})`
-                            : "Mode Simulasi Lokal — Siap API Google AI Studio"}
+                            : "Mode Simulasi Lokal - Siap API Google AI Studio"}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-zinc-500">
-                        Ketik instruksi bisnis atau unggah berkas CSV — agen memecah tugas, mengeksekusi 8 tools, dan meminta izin manusia sebelum kirim PO/Email.
+                        Ketik instruksi bisnis atau unggah berkas CSV - agen memecah tugas, mengeksekusi 8 tools, dan meminta izin manusia sebelum kirim PO/Email.
                       </p>
                     </div>
 
@@ -1608,7 +1608,7 @@ export function KasStokWorkspace({
               ) : (
                 <div className="mt-5">
                   <div className="mb-4 rounded-lg border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs text-zinc-600">
-                    <strong>Pratinjau Etalase Publik — Toko Berkah Nusantara</strong>{" "}
+                    <strong>Pratinjau Etalase Publik - Toko Berkah Nusantara</strong>{" "}
                     (Harga diskon dan jumlah stok terhubung langsung ke basis data gudang).
                   </div>
 

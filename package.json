@@ -2,7 +2,7 @@
   "name": "kasstok",
   "version": "1.0.0",
   "private": true,
-  "description": "KasStok — Sistem Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok Aman Kas Berbasis Human-in-the-Loop untuk UMKM (Tech League 2026 GDGoC IPB - Tim Malas Ngoding)",
+  "description": "KasStok - Sistem Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok Aman Kas Berbasis Human-in-the-Loop untuk UMKM (Tech League 2026 GDGoC IPB - Tim Malas Ngoding)",
   "license": "MIT",
   "scripts": {
     "dev": "next dev",

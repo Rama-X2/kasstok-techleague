@@ -1,9 +1,9 @@
 # KasStok - Operasional Kas Harian, Gudang & Agen AI Pengadaan Stok UMKM
 
-> **Tech League 2026 — Google Developer Group on Campus (GDGoC) IPB University**  
+> **Tech League 2026 - Google Developer Group on Campus (GDGoC) IPB University**  
 > **Cabang Lomba:** Software Development  
 > **Tema:** *"Agentic Era: Human-AI Collaboration in the Digital Economy"*  
-> **Tim:** Malas Ngoding — Universitas Linggabuana PGRI Sukabumi  
+> **Tim:** Malas Ngoding - Universitas Linggabuana PGRI Sukabumi  
 > *(Muhamad Ihsan, Ade Ramadhani Putra, Hasbi, Sazkia)*
 
 **KasStok** adalah aplikasi web operasional harian dan agen pengadaan stok otonom (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel / toko online multi-channel di Indonesia**. Aplikasi ini menyatukan pencatatan kas & kalkulasi laba harian dari berkas CSV, manajemen gudang & etalase katalog penuh (CRUD), serta **Agen AI Otonom berbasis Google Gemini** dengan gerbang **Configurable Human-in-the-Loop (HITL)** dan pengiriman surel nyata melalui **Resend Email API**.
@@ -108,7 +108,7 @@ SUPABASE_SERVICE_ROLE_KEY=
 
 Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk pengujian mandiri (*smoke test*) dewan juri dan pemilih QR Poster:
 
-- **Sesi Demo Otomatis:** `Ibu Sari Rahmawati` (*Pemilik UMKM — Toko Berkah Nusantara*)
+- **Sesi Demo Otomatis:** `Ibu Sari Rahmawati` (*Pemilik UMKM - Toko Berkah Nusantara*)
 - **Data Uji:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 3 pemasok B2B `@demo.kasstok.id`, dan buku kas simulasi).
 - **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di pojok kiri bawah *sidebar* kapan saja untuk mengembalikan saldo kas (`Rp8.450.000`), stok gudang, buku kas, dan antrean persetujuan ke kondisi awal.
 
@@ -116,6 +116,6 @@ Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk penguji
 
 ## License & Acknowledgments
 
-- Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) — Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
+- Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) - Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
 - **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam proses pengembangan perangkat lunak ini, tim memanfaatkan asisten pengkodean AI (**Google Antigravity** dan **Google Gemini**) sebagai alat bantu *brainstorming* arsitektur, penyusunan komponen kode, *debugging*, dan perapihan dokumentasi. Seluruh logika produk, skenario bisnis UMKM, serta validasi sistem dikendalikan oleh anggota tim.
 - Pustaka pihak ketiga (*Next.js, React, Google Gen AI SDK, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API*) digunakan sesuai lisensi masing-masing.

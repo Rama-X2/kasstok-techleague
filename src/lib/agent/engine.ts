@@ -511,13 +511,13 @@ function runDeterministicLocalAgent(
         broadcast_message: `Halo Pelanggan Setia Toko Berkah Nusantara! Nikmati Promo Spesial Hemat ${targetDiscountPct}% untuk koleksi pilihan hari ini. Stok terbatas!`,
         reasoning: isReplan
           ? `Menyesuaikan diskon turun ke ${targetDiscountPct}% mengikuti umpan balik pemilik toko agar margin keuntungan per unit lebih tinggi.`
-          : `Ditemukan ${deadItems.length} SKU mengendap 47–64 hari tanpa transaksi. Diskon ${targetDiscountPct}% menjaga harga jual tetap di atas HPP sekaligus mempercepat perputaran kas.`,
+          : `Ditemukan ${deadItems.length} SKU mengendap 47-64 hari tanpa transaksi. Diskon ${targetDiscountPct}% menjaga harga jual tetap di atas HPP sekaligus mempercepat perputaran kas.`,
         items: discountPayload,
       });
 
       const recovRp = Number(actionOut.result.projectedCashRecoveryRp || 0);
       finalReply = [
-        `Saya telah mengaudit gudang dan menemukan **${deadItems.length} SKU Dead-Stock** yang tidak terjual selama 47–64 hari.`,
+        `Saya telah mengaudit gudang dan menemukan **${deadItems.length} SKU Dead-Stock** yang tidak terjual selama 47-64 hari.`,
         ``,
         `### Ringkasan Rencana Pencairan Modal`,
         ...deadItems.map(
@@ -618,8 +618,8 @@ function runDeterministicLocalAgent(
           ? `Rencana revisi (Adaptive Re-planning) mengikuti koreksi pemilik toko dengan plafon lebih hemat Rp${targetBudgetRp.toLocaleString("id-ID")} pada SKU paling mendesak.`
           : `Stok SKU unggulan berada di level kritis (<2 hari habis). ${grp.supplierName} dipilih karena menawarkan harga grosir terbaik dengan lead time cepat, serta total belanja tetap menjaga cadangan kas toko.`,
         notes: isReplan
-          ? "PO Revisi sesuai koreksi pemilik toko — mohon kirim segera."
-          : "Pengadaan prioritas stok fast-moving — mohon proses dan balas email ini dengan resi pengiriman.",
+          ? "PO Revisi sesuai koreksi pemilik toko - mohon kirim segera."
+          : "Pengadaan prioritas stok fast-moving - mohon proses dan balas email ini dengan resi pengiriman.",
       });
     }
 
