@@ -244,15 +244,31 @@ export function KasStokWorkspace({
           replanReason: opts?.replanReason,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        run?: AgentRunRecord;
+        db?: KasStokDatabase;
+        newApprovals?: Array<{ id: string }>;
+      };
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(
+          res.status === 504
+            ? "Waktu tunggu server habis (HTTP 504). Silakan klik Jalankan Agen AI kembali."
+            : `Respons server tidak valid (HTTP ${res.status}). Silakan coba lagi.`
+        );
+      }
+      if (!res.ok || !data.run || !data.db) {
         throw new Error(data.error || "Gagal menjalankan analisis agen.");
       }
       setLatestRun(data.run);
       setDb(data.db);
-      if (data.newApprovals?.length > 0) {
+      const createdApprovals = data.newApprovals ?? [];
+      if (createdApprovals.length > 0) {
         setBannerMessage(
-          `${data.newApprovals.length} draf keputusan bisnis siap ditinjau di Gerbang Persetujuan (HITL).`
+          `${createdApprovals.length} draf keputusan bisnis siap ditinjau di Gerbang Persetujuan (HITL).`
         );
       }
     } catch (err) {

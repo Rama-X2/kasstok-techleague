@@ -161,13 +161,28 @@ export function FloatingAgentChat({
           previousInteractionId: lastInteractionId,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        run?: AgentRunRecord;
+        newApprovals?: PendingApproval[];
+        db?: KasStokDatabase;
+      };
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        throw new Error(
+          res.status === 504
+            ? "Server membutuhkan waktu terlalu lama merespons (HTTP 504). Silakan kirim ulang pesan Anda."
+            : `Respons server tidak valid (HTTP ${res.status}). Silakan coba lagi.`
+        );
+      }
+      if (!res.ok || !data.run || !data.db) {
         throw new Error(data.error || "Gagal menghubungi agen AI.");
       }
 
-      const run = data.run as AgentRunRecord;
-      const newApprovals = (data.newApprovals as PendingApproval[]) || [];
+      const run = data.run;
+      const newApprovals = data.newApprovals || [];
       if (run.interactionId) {
         setLastInteractionId(run.interactionId);
       }

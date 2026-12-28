@@ -35,7 +35,7 @@
 | :--- | :--- | :--- |
 | **Fullstack Framework** | Next.js `15.5.31` (App Router, React `19.3.1`) | MIT License |
 | **Bahasa Pemrograman** | TypeScript `5.9.3` (Runtime Node.js `v24`) | Apache-2.0 License |
-| **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-helium` / `gemini-4-hydrogen` via Google AI Studio) | Apache-2.0 License |
+| **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-helium` via Google AI Studio) | Apache-2.0 License |
 | **External Email API** | Resend Email HTTP API (`POST https://api.resend.com/emails`) | Public REST API |
 | **Styling & Icons** | Tailwind CSS `4.3.5` + `lucide-react` `0.475.0` | MIT / ISC License |
 | **Database Layer** | Persistent JSON Store + Supabase PostgreSQL (`@supabase/supabase-js` `2.121.0`, skema di `supabase/schema.sql`) | MIT License |
@@ -59,7 +59,7 @@ Salin berkas `.env.example` menjadi `.env.local` pada direktori utama proyek *(j
 ```env
 # 1. Google Gemini API (Gratis dari Google AI Studio)
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-helium
+GEMINI_MODEL=gemini-3.5-flash-lite
 
 # 2. Resend Email API (Gratis 3.000 email/bulan di https://resend.com/api-keys)
 RESEND_API_KEY=re_your_resend_api_key

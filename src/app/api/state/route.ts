@@ -10,11 +10,19 @@ export async function GET() {
   );
   const resendConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
 
+  const configuredModel = (
+    process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
+  ).trim();
+  const activeGeminiModel =
+    process.env.VERCEL && configuredModel === "gemini-helium"
+      ? "gemini-3.5-flash-lite"
+      : configuredModel;
+
   return NextResponse.json({
     db,
     runtimeInfo: {
       geminiConfigured,
-      geminiModel: (process.env.GEMINI_MODEL || "gemini-helium").trim(),
+      geminiModel: activeGeminiModel,
       resendConfigured,
       supabaseConfigured: isSupabaseConfigured(),
     },

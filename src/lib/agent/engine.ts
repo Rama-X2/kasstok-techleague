@@ -20,12 +20,28 @@ import {
 const SYSTEM_INSTRUCTION = `Kamu adalah KasStok AI, agen operasional kas harian, gudang, & pengadaan stok otonom untuk pemilik UMKM ritel omnichannel di Indonesia ("Toko Berkah Nusantara").
 
 PRINSIP KERJA WAJIB:
-1. Perencanaan & Task Decomposition: Saat menerima perintah bisnis atau pertanyaan operasional dari pemilik toko, pecah tugas secara sistematis dan panggil 10 tools basis data yang relevan secara berurutan sebelum menjawab.
-2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks pertanyaan - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_recent_transactions (riwayat mutasi Buku Kas masuk/keluar), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
-3. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan/atau simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
-4. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL"), cek get_cashflow_summary, lalu panggil send_low_stock_alert_email.
-5. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK"), hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
-6. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jawab ringkas, rapi, dalam Bahasa Indonesia tanpa emoji, dan arahkan pemilik toko meninjau Gerbang Persetujuan.`;
+1. Perencanaan & Efisiensi Paralel: Saat menerima perintah bisnis atau pertanyaan operasional, pecah tugas secara sistematis dan panggil beberapa tools pembacaan independen secara PARALEL dalam satu giliran (misal panggil get_inventory_status dan get_cashflow_summary sekaligus) agar respons cepat.
+2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_recent_transactions (riwayat mutasi Buku Kas), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
+3. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
+4. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL") dan get_cashflow_summary secara paralel, lalu panggil send_low_stock_alert_email.
+5. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK") dan get_cashflow_summary, hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
+6. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jawab ringkas, rapi, dalam Bahasa Indonesia tanpa emoji dan tanpa tanda strip panjang, dan arahkan pemilik toko meninjau Gerbang Persetujuan.`;
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} melebihi batas waktu ${Math.round(timeoutMs / 1000)} detik`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 function makeStep(
   stepNumber: number,
@@ -82,19 +98,30 @@ export async function runKasStokAgent(params: {
     process.env.GOOGLE_API_KEY ||
     ""
   ).trim();
-  const primaryModel = (process.env.GEMINI_MODEL || "gemini-helium").trim();
+  const configuredModel = (
+    process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
+  ).trim();
+  const isServerless = Boolean(process.env.VERCEL);
 
   const effectivePrompt = params.isAdaptiveReplan
     ? `Pemilik toko menolak draf sebelumnya dengan catatan revisi: "${params.replanReason || "Tekan anggaran belanja agar lebih konservatif"}". ${params.userPrompt}`
     : params.userPrompt;
 
   if (apiKey) {
+    // On Vercel serverless (60s limit), prioritize ultra-fast 3.5/3.1 Flash-Lite models (~3s/turn) to prevent 504 timeouts
     const candidateModels = Array.from(
-      new Set([primaryModel, "gemini-4-hydrogen", "gemini-3.5-flash-lite"])
+      new Set(
+        isServerless && configuredModel === "gemini-helium"
+          ? ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium"]
+          : [configuredModel, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+      )
     );
 
+    const overallDeadlineMs = Date.now() + 44_000;
     let lastError = "";
     for (const modelName of candidateModels) {
+      const remainingMs = overallDeadlineMs - Date.now();
+      if (remainingMs < 7_000) break;
       try {
         const liveResult = await runWithLiveGemini({
           apiKey,
@@ -102,6 +129,7 @@ export async function runKasStokAgent(params: {
           displayPrompt: params.userPrompt,
           llmInputPrompt: effectivePrompt,
           previousInteractionId: params.previousInteractionId,
+          deadlineMs: overallDeadlineMs,
         });
         await flushDatabaseToCloud();
         return liveResult;
@@ -136,6 +164,7 @@ async function runWithLiveGemini(params: {
   displayPrompt: string;
   llmInputPrompt: string;
   previousInteractionId?: string;
+  deadlineMs: number;
 }): Promise<{
   run: AgentRunRecord;
   newApprovals: PendingApproval[];
@@ -159,33 +188,44 @@ async function runWithLiveGemini(params: {
       : "minimal") as "low" | "minimal",
   };
 
+  const turnTimeoutMs = (cap = 16_000) =>
+    Math.max(4_000, Math.min(cap, params.deadlineMs - Date.now()));
+
   let interaction;
   try {
-    interaction = await ai.interactions.create({
-      model: params.modelName,
-      system_instruction: SYSTEM_INSTRUCTION,
-      input: params.llmInputPrompt,
-      tools: AGENT_TOOL_DECLARATIONS,
-      generation_config: generationConfig,
-      ...(params.previousInteractionId
-        ? { previous_interaction_id: params.previousInteractionId }
-        : {}),
-    });
-  } catch (firstErr) {
-    if (params.previousInteractionId) {
-      interaction = await ai.interactions.create({
+    interaction = await withTimeout(
+      ai.interactions.create({
         model: params.modelName,
         system_instruction: SYSTEM_INSTRUCTION,
         input: params.llmInputPrompt,
         tools: AGENT_TOOL_DECLARATIONS,
         generation_config: generationConfig,
-      });
+        ...(params.previousInteractionId
+          ? { previous_interaction_id: params.previousInteractionId }
+          : {}),
+      }),
+      turnTimeoutMs(16_000),
+      `Gemini ${params.modelName}`
+    );
+  } catch (firstErr) {
+    if (params.previousInteractionId && params.deadlineMs - Date.now() > 8_000) {
+      interaction = await withTimeout(
+        ai.interactions.create({
+          model: params.modelName,
+          system_instruction: SYSTEM_INSTRUCTION,
+          input: params.llmInputPrompt,
+          tools: AGENT_TOOL_DECLARATIONS,
+          generation_config: generationConfig,
+        }),
+        turnTimeoutMs(14_000),
+        `Gemini ${params.modelName} retry`
+      );
     } else {
       throw firstErr;
     }
   }
 
-  const MAX_TURNS = 6;
+  const MAX_TURNS = 5;
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const rawSteps = interaction.steps ?? [];
 
@@ -289,19 +329,34 @@ async function runWithLiveGemini(params: {
       });
     }
 
-    interaction = await ai.interactions.create({
-      model: params.modelName,
-      system_instruction: SYSTEM_INSTRUCTION,
-      input: functionResultsInput,
-      tools: AGENT_TOOL_DECLARATIONS,
-      generation_config: generationConfig,
-      previous_interaction_id: interaction.id,
-    });
+    if (params.deadlineMs - Date.now() < 5_000) {
+      break;
+    }
+
+    try {
+      interaction = await withTimeout(
+        ai.interactions.create({
+          model: params.modelName,
+          system_instruction: SYSTEM_INSTRUCTION,
+          input: functionResultsInput,
+          tools: AGENT_TOOL_DECLARATIONS,
+          generation_config: generationConfig,
+          previous_interaction_id: interaction.id,
+        }),
+        turnTimeoutMs(15_000),
+        `Gemini ${params.modelName} turn ${turn + 2}`
+      );
+    } catch {
+      // Preserve real tool calls and triggered HITL approvals already executed
+      break;
+    }
   }
 
   const finalReply =
     interaction.output_text?.trim() ||
-    "Analisis operasional selesai. Silakan tinjau jejak eksekusi tool dan kartu persetujuan Human-in-the-Loop yang tersedia.";
+    (newApprovals.length > 0
+      ? `Analisis selesai dan **${newApprovals.length} draf tindakan bisnis** telah disiapkan di Gerbang Persetujuan (HITL): ${newApprovals.map((a) => `**${a.title}**`).join(", ")}. Silakan tinjau, ubah detail bila perlu, atau setujui eksekusinya.`
+      : "Analisis operasional selesai melalui tool basis data KasStok. Silakan tinjau rincian hasil pada Jejak Eksekusi Sistem.");
 
   steps.push(
     makeStep(stepCounter++, {
