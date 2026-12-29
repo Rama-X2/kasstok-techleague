@@ -482,6 +482,59 @@ export async function updateProductStockOrRecordSale(input: {
   return { product: prod, droppedIntoLowStock, saleRevenueRp, db };
 }
 
+export async function updateProductDetailsInStore(input: {
+  productId: string;
+  name?: string;
+  category?: string;
+  reorderPoint?: number;
+  optimalStock?: number;
+  dailySalesVelocity?: number;
+  costPriceRp?: number;
+  sellingPriceRp?: number;
+  unit?: string;
+}): Promise<{ product: Product; db: KasStokDatabase }> {
+  await loadDatabase();
+  const db = getDatabase();
+  const prod = db.products.find((p) => p.id === input.productId);
+  if (!prod) {
+    throw new Error("Produk tidak ditemukan di gudang.");
+  }
+
+  if (input.name?.trim()) prod.name = input.name.trim();
+  if (input.category?.trim()) prod.category = input.category.trim();
+  if (typeof input.reorderPoint === "number" && !Number.isNaN(input.reorderPoint)) {
+    prod.reorderPoint = Math.max(1, Math.round(input.reorderPoint));
+  }
+  if (typeof input.optimalStock === "number" && !Number.isNaN(input.optimalStock)) {
+    prod.optimalStock = Math.max(prod.reorderPoint + 5, Math.round(input.optimalStock));
+  }
+  if (typeof input.dailySalesVelocity === "number" && !Number.isNaN(input.dailySalesVelocity)) {
+    prod.dailySalesVelocity = Math.max(0, Number(input.dailySalesVelocity));
+  }
+  if (typeof input.costPriceRp === "number" && !Number.isNaN(input.costPriceRp)) {
+    prod.costPriceRp = Math.max(1000, Math.round(input.costPriceRp));
+  }
+  if (typeof input.sellingPriceRp === "number" && !Number.isNaN(input.sellingPriceRp)) {
+    prod.sellingPriceRp = Math.max(1000, Math.round(input.sellingPriceRp));
+  }
+  if (input.unit?.trim()) prod.unit = input.unit.trim();
+
+  prod.status = computeStockStatus(prod);
+
+  appendAuditLog({
+    actor: "HUMAN_OWNER",
+    actorLabel: db.store.ownerName,
+    eventType: "PRODUCT_EDITED",
+    summary: `Memperbarui detail SKU ${prod.sku} (${prod.name})`,
+    details: `HPP: Rp${prod.costPriceRp.toLocaleString("id-ID")} | Harga Jual: Rp${prod.sellingPriceRp.toLocaleString("id-ID")} | Min ROP: ${prod.reorderPoint} ${prod.unit}`,
+    badge: "SAFE",
+  });
+
+  saveDatabase(db);
+  await flushDatabaseToCloud();
+  return { product: prod, db };
+}
+
 export async function deleteProductFromStore(
   productId: string
 ): Promise<KasStokDatabase> {

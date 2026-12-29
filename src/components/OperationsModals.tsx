@@ -231,20 +231,242 @@ export function AddProductModal({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-stone-100 pt-3">
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-stone-300 px-4 py-2 font-semibold text-zinc-700 hover:bg-stone-50"
+              className="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
             >
               Batal
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-[#1E3A8A] px-4 py-2 font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+              className="rounded-lg bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
             >
               {saving ? "Menyimpan..." : "Simpan Barang ke Gudang"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface EditProductModalProps {
+  product: Product;
+  onClose: () => void;
+  onSubmit: (data: {
+    productId: string;
+    name: string;
+    category: string;
+    reorderPoint: number;
+    optimalStock: number;
+    dailySalesVelocity: number;
+    costPriceRp: number;
+    sellingPriceRp: number;
+    unit: string;
+  }) => Promise<void>;
+}
+
+export function EditProductModal({
+  product,
+  onClose,
+  onSubmit,
+}: EditProductModalProps) {
+  const [name, setName] = useState(product.name);
+  const [category, setCategory] = useState(product.category);
+  const [reorderPoint, setReorderPoint] = useState(product.reorderPoint);
+  const [optimalStock, setOptimalStock] = useState(product.optimalStock);
+  const [dailySalesVelocity, setDailySalesVelocity] = useState(
+    product.dailySalesVelocity
+  );
+  const [costPriceRp, setCostPriceRp] = useState(product.costPriceRp);
+  const [sellingPriceRp, setSellingPriceRp] = useState(product.sellingPriceRp);
+  const [unit, setUnit] = useState(product.unit);
+  const [saving, setSaving] = useState(false);
+
+  const estMarginPct =
+    sellingPriceRp > 0
+      ? Math.round(((sellingPriceRp - costPriceRp) / sellingPriceRp) * 100)
+      : 0;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSaving(true);
+    try {
+      await onSubmit({
+        productId: product.id,
+        name,
+        category,
+        reorderPoint,
+        optimalStock,
+        dailySalesVelocity,
+        costPriceRp,
+        sellingPriceRp,
+        unit,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Edit Detail Produk Gudang
+            </h3>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Kode SKU: <span className="font-mono font-semibold text-blue-700">{product.sku}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700">
+              Nama Produk
+            </label>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Kategori
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+              >
+                <option>Fashion Muslim</option>
+                <option>Fashion Wanita</option>
+                <option>Kebutuhan Rumah</option>
+                <option>Aksesoris Gadget</option>
+                <option>Tas &amp; Aksesoris</option>
+                <option>Produk Kuliner/UMKM</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">Satuan</label>
+              <input
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 tabular-nums">
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Min ROP
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={reorderPoint}
+                onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Stok Optimal
+              </label>
+              <input
+                type="number"
+                min={5}
+                value={optimalStock}
+                onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Laju / Hari
+              </label>
+              <input
+                type="number"
+                step="0.5"
+                min={0}
+                value={dailySalesVelocity}
+                onChange={(e) =>
+                  setDailySalesVelocity(Number(e.target.value || 0))
+                }
+                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 tabular-nums">
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Harga Modal / HPP (Rp)
+              </label>
+              <input
+                type="number"
+                step={1000}
+                min={1000}
+                value={costPriceRp}
+                onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Harga Jual Etalase (Rp)
+              </label>
+              <input
+                type="number"
+                step={1000}
+                min={1000}
+                value={sellingPriceRp}
+                onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2 text-[11px] text-blue-900 tabular-nums">
+            <span>Estimasi Margin Kotor per Unit</span>
+            <strong className={estMarginPct < 15 ? "text-rose-700" : "text-blue-700"}>
+              {estMarginPct}% (Rp{Math.max(0, sellingPriceRp - costPriceRp).toLocaleString("id-ID")})
+            </strong>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {saving ? "Menyimpan..." : "Simpan Perubahan"}
             </button>
           </div>
         </form>

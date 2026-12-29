@@ -16,8 +16,8 @@
 1. **Buku Kas & Kalkulator Rekap CSV Harian**
    - Pemilik toko dapat mengunggah berkas `.csv` rekap penjualan dan biaya operasional harian (tersedia tombol *Unduh Template CSV* dan *Muat Contoh CSV*).
    - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas** dan mengurangi stok gudang.
-2. **Manajemen Gudang CRUD Penuh & Pratinjau Etalase Toko**
-   - Mendukung penambahan barang baru, pencatatan penjualan / perubahan stok manual, tampilan margin laba (%) per SKU, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
+2. **Manajemen Gudang Full CRUD (Tambah, Edit, Jual/Stok, Hapus), Pencarian, Grafik Stok & Pratinjau Etalase Toko**
+   - Mendukung penambahan barang baru, **edit detail produk (nama, harga modal/jual, ROP)**, pencatatan penjualan / perubahan stok manual, kotak pencarian instan, grafik distribusi kesehatan stok, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
 3. **Deteksi Proaktif, Floating AI Assistant & 10 Autonomous Tools (`@google/genai` Interactions API)**
    - Tersedia baik pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman (desktop & mobile) sehingga pengguna dapat bertanya bebas atau memberi perintah operasional kapan saja.
    - Agen memecah sub-tugas secara otonom menggunakan **10 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
@@ -37,7 +37,7 @@
 | **Bahasa Pemrograman** | TypeScript `5.9.3` (Runtime Node.js `v24`) | Apache-2.0 License |
 | **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-helium` via Google AI Studio) | Apache-2.0 License |
 | **External Email API** | Resend Email HTTP API (`POST https://api.resend.com/emails`) | Public REST API |
-| **Styling & Icons** | Tailwind CSS `4.3.5` + `lucide-react` `0.475.0` | MIT / ISC License |
+| **Styling, Font & Icons** | Tailwind CSS `4.3.5` (MIT), `lucide-react` `0.475.0` (ISC), Google Fonts `Plus Jakarta Sans` & `JetBrains Mono` | MIT / ISC / SIL OFL 1.1 |
 | **Database Layer** | Persistent JSON Store + Supabase PostgreSQL (`@supabase/supabase-js` `2.121.0`, skema di `supabase/schema.sql`) | MIT License |
 | **Deployment** | Vercel + GitHub Public Repository | Free Tier |
 
@@ -98,11 +98,11 @@ SUPABASE_SERVICE_ROLE_KEY=
 
 ## Usage Example
 
-1. Buka **KasStok** (langsung masuk ke sesi demo UMKM **Toko Berkah Nusantara** tanpa hambatan login).
-2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh CSV** → klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional → klik **Bukukan ke Buku Kas & Kurangi Stok**.
-3. Jika ada barang turun ke level kritis, klik tombol pada banner peringatan proaktif (atau buka menu **Ringkasan & Agen AI** lalu klik **"Audit stok kritis & siapkan PO aman kas"** atau **"Kirim email peringatan stok menipis (Resend)"**).
-4. Periksa **Jejak Eksekusi Sistem** (klik **Payload** pada tiap langkah untuk melihat argumen & respons JSON basis data).
-5. Pada kolom kanan **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail** (ubah kuantitas atau alamat email tujuan Resend), coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** → unduh **PDF Purchase Order** dan periksa riwayat pengiriman di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
+1. Buka **KasStok** di `https://kasstok-techleague.vercel.app` atau `http://localhost:3000` (langsung masuk ke sesi demo `Pemilik Toko (Demo)` tanpa hambatan login).
+2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh CSV** -> klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional -> klik **Bukukan ke Buku Kas & Kurangi Stok**, lalu coba fitur pencarian transaksi.
+3. Buka menu **Gudang & Etalase SKU** untuk melihat grafik distribusi kesehatan stok, mencoba kotak pencarian, tombol **Edit** detail produk, **Jual / Stok**, serta **Etalase Toko**.
+4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (atau buka menu **Ringkasan & Agen AI**), lalu jalankan skenario **"Audit stok kritis & siapkan PO aman kas"** atau **"Kirim email peringatan stok menipis (Resend)"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
+5. Pada kolom **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail**, coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** -> unduh **PDF Purchase Order** dan periksa riwayat di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
 
 ---
 
@@ -120,4 +120,4 @@ Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk penguji
 
 - Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) - Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
 - **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam proses pengembangan perangkat lunak ini, tim memanfaatkan asisten pengkodean AI (**Google Antigravity** dan **Google Gemini**) sebagai alat bantu *brainstorming* arsitektur, penyusunan komponen kode, *debugging*, dan perapihan dokumentasi. Seluruh logika produk, skenario bisnis UMKM, serta validasi sistem dikendalikan oleh anggota tim.
-- Pustaka pihak ketiga (*Next.js, React, Google Gen AI SDK, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API*) digunakan sesuai lisensi masing-masing.
+- Pustaka & aset pihak ketiga (*Next.js, React, Google Gen AI SDK, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API, serta Google Fonts Plus Jakarta Sans & JetBrains Mono berlisensi SIL OFL 1.1*) digunakan secara legal sesuai lisensi masing-masing.

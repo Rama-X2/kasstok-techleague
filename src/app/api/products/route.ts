@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   createProductInStore,
   deleteProductFromStore,
+  updateProductDetailsInStore,
   updateProductStockOrRecordSale,
 } from "@/lib/db/store";
 
@@ -85,6 +86,55 @@ export async function PATCH(req: NextRequest) {
       {
         error:
           err instanceof Error ? err.message : "Gagal memperbarui stok produk.",
+      },
+      { status: 400 }
+    );
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    const body = (await req.json()) as {
+      productId?: string;
+      name?: string;
+      category?: string;
+      reorderPoint?: number;
+      optimalStock?: number;
+      dailySalesVelocity?: number;
+      costPriceRp?: number;
+      sellingPriceRp?: number;
+      unit?: string;
+    };
+
+    if (!body.productId) {
+      return NextResponse.json(
+        { error: "Parameter productId wajib diisi." },
+        { status: 400 }
+      );
+    }
+
+    const result = await updateProductDetailsInStore({
+      productId: body.productId,
+      name: body.name,
+      category: body.category,
+      reorderPoint: body.reorderPoint !== undefined ? Number(body.reorderPoint) : undefined,
+      optimalStock: body.optimalStock !== undefined ? Number(body.optimalStock) : undefined,
+      dailySalesVelocity:
+        body.dailySalesVelocity !== undefined
+          ? Number(body.dailySalesVelocity)
+          : undefined,
+      costPriceRp: body.costPriceRp !== undefined ? Number(body.costPriceRp) : undefined,
+      sellingPriceRp:
+        body.sellingPriceRp !== undefined ? Number(body.sellingPriceRp) : undefined,
+      unit: body.unit,
+    });
+
+    return NextResponse.json(result);
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error ? err.message : "Gagal memperbarui detail produk.",
       },
       { status: 400 }
     );

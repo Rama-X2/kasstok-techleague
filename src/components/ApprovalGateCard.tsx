@@ -300,15 +300,15 @@ export function ApprovalGateCard({
                                   ),
                                 }))
                               }
-                              className="w-16 rounded border border-blue-700 bg-white px-2 py-1 text-center font-mono text-xs font-bold text-zinc-900 focus:outline-none"
+                              className="w-16 rounded-lg border border-blue-600 bg-white px-2 py-1 text-center text-xs font-bold text-slate-900 tabular-nums focus:outline-none"
                             />
                           ) : (
-                            <span className="font-mono font-semibold text-zinc-900">
+                            <span className="font-semibold text-slate-900 tabular-nums">
                               {qty}
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-bold text-zinc-900">
+                        <td className="px-3 py-2.5 text-right font-bold text-slate-900 tabular-nums">
                           {formatRp(qty * item.unitPriceRp)}
                         </td>
                       </tr>
@@ -332,33 +332,33 @@ export function ApprovalGateCard({
               </div>
             )}
 
-            <div className="rounded-lg border border-stone-200 bg-stone-50 p-3">
-              <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 <span>Dampak Saldo Kas (Sebelum &rarr; Sesudah)</span>
-                <span className="font-mono text-zinc-600">
+                <span className="text-slate-600 tabular-nums">
                   Batas Aman: {formatRp(minSafeCashReserveRp)}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
                 <div>
-                  <div className="text-[11px] text-zinc-500">Kas Aktif</div>
-                  <div className="font-mono text-xs font-bold text-zinc-900">
+                  <div className="text-[11px] text-slate-500">Kas Aktif</div>
+                  <div className="text-xs font-bold text-slate-900">
                     {formatRp(currentCashBalanceRp)}
                   </div>
                 </div>
-                <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
                 <div>
                   <div className="text-[11px] text-amber-800">Nilai PO</div>
-                  <div className="font-mono text-xs font-extrabold text-amber-800">
+                  <div className="text-xs font-extrabold text-amber-800">
                     -{formatRp(liveTotalSpendRp)}
                   </div>
                 </div>
-                <ArrowRight className="h-3.5 w-3.5 text-zinc-400" />
+                <ArrowRight className="h-3.5 w-3.5 text-slate-400" />
                 <div className="text-right">
-                  <div className="text-[11px] text-zinc-500">Sisa Kas</div>
+                  <div className="text-[11px] text-slate-500">Sisa Kas</div>
                   <div
-                    className={`font-mono text-xs font-extrabold ${
-                      dipsBelowReserve ? "text-rose-700" : "text-blue-900"
+                    className={`text-xs font-extrabold ${
+                      dipsBelowReserve ? "text-rose-700" : "text-blue-700"
                     }`}
                   >
                     {formatRp(liveCashAfterRp)}
@@ -477,7 +477,7 @@ export function ApprovalGateCard({
                             {formatRp(item.costPriceRp)}
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-zinc-400 line-through">
+                        <td className="px-3 py-2.5 text-right text-slate-400 line-through tabular-nums">
                           {formatRp(item.originalPriceRp)}
                         </td>
                         <td className="px-3 py-2.5 text-center">
@@ -496,16 +496,16 @@ export function ApprovalGateCard({
                                   ),
                                 }))
                               }
-                              className="w-14 rounded border border-blue-700 px-1.5 py-1 text-center font-mono text-xs font-bold"
+                              className="w-14 rounded-lg border border-blue-600 px-1.5 py-1 text-center text-xs font-bold tabular-nums"
                             />
                           ) : (
-                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-900">
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 tabular-nums">
                               -{pct}%
                             </span>
                           )}
                         </td>
                         <td className="px-3 py-2.5 text-right">
-                          <div className="font-mono font-bold text-blue-900">
+                          <div className="font-bold text-blue-700 tabular-nums">
                             {formatRp(newPrice)}
                           </div>
                           <div

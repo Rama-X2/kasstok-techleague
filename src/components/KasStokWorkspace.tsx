@@ -16,9 +16,11 @@ import {
   List,
   Mail,
   Menu,
+  Pencil,
   Plus,
   Receipt,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -45,6 +47,7 @@ import {
   AddCashModal,
   AddProductModal,
   AddSupplierModal,
+  EditProductModal,
   StockActionModal,
 } from "./OperationsModals";
 import { formatRp, openPrintablePurchaseOrder } from "@/lib/pdf-po";
@@ -160,6 +163,7 @@ export function KasStokWorkspace({
 
   // Modals
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [stockModalProduct, setStockModalProduct] = useState<Product | null>(
     null
   );
@@ -170,6 +174,7 @@ export function KasStokWorkspace({
   const [invFilter, setInvFilter] = useState<
     "ALL" | "URGENT" | "DEAD_STOCK" | "HEALTHY"
   >("ALL");
+  const [invSearch, setInvSearch] = useState("");
   const [invViewMode, setInvViewMode] = useState<"TABLE" | "STOREFRONT">(
     "TABLE"
   );
@@ -405,6 +410,34 @@ export function KasStokWorkspace({
     }
   };
 
+  const handleEditProduct = async (data: {
+    productId: string;
+    name: string;
+    category: string;
+    reorderPoint: number;
+    optimalStock: number;
+    dailySalesVelocity: number;
+    costPriceRp: number;
+    sellingPriceRp: number;
+    unit: string;
+  }) => {
+    setErrorMessage(null);
+    const res = await fetch("/api/products", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      setErrorMessage(out.error || "Gagal memperbarui detail produk.");
+      return;
+    }
+    setDb(out.db);
+    setBannerMessage(
+      `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
+    );
+  };
+
   const handleDeleteProduct = async (prod: Product) => {
     if (!confirm(`Hapus "${prod.name}" dari gudang?`)) return;
     const res = await fetch(
@@ -627,6 +660,15 @@ export function KasStokWorkspace({
   };
 
   const filteredProducts = db.products.filter((p) => {
+    const q = invSearch.trim().toLowerCase();
+    if (
+      q &&
+      !p.name.toLowerCase().includes(q) &&
+      !p.sku.toLowerCase().includes(q) &&
+      !p.category.toLowerCase().includes(q)
+    ) {
+      return false;
+    }
     if (invFilter === "URGENT") {
       return p.status === "CRITICAL_LOW" || p.status === "LOW";
     }
@@ -915,6 +957,13 @@ export function KasStokWorkspace({
           onSubmit={handleAddProduct}
         />
       )}
+      {editingProduct && (
+        <EditProductModal
+          product={editingProduct}
+          onClose={() => setEditingProduct(null)}
+          onSubmit={handleEditProduct}
+        />
+      )}
       {stockModalProduct && (
         <StockActionModal
           product={stockModalProduct}
@@ -1134,102 +1183,104 @@ export function KasStokWorkspace({
             </div>
           )}
 
-          {/* KPI Metric Strip (2x2 on Mobile, 4-Column on Desktop) */}
-          <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                <span className="truncate">Saldo Kas Aktif</span>
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-700">
-                  AMAN
-                </span>
-              </div>
-              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                {formatRp(db.store.cashBalanceRp)}
-              </div>
-              <div className="mt-2.5">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                  <div
-                    className="h-full rounded-full bg-blue-600"
-                    style={{ width: `${reserveRatioPercent}%` }}
-                  />
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500 tabular-nums sm:text-[11px]">
-                  <span>Min {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
-                  <span className="font-semibold text-blue-700">
-                    Bebas {formatRp(safeSpendableRp)}
+          {/* KPI Metric Strip (Shown cleanly on Ringkasan & Agen AI to avoid cluttering sub-tabs) */}
+          {activeTab === "COMMAND_CENTER" && (
+            <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                  <span className="truncate">Saldo Kas Aktif</span>
+                  <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700">
+                    AMAN
                   </span>
                 </div>
+                <div className="mt-1.5 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
+                  {formatRp(db.store.cashBalanceRp)}
+                </div>
+                <div className="mt-2.5">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className="h-full rounded-full bg-blue-600"
+                      style={{ width: `${reserveRatioPercent}%` }}
+                    />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-slate-500 tabular-nums sm:text-[11px]">
+                    <span>Min {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
+                    <span className="font-semibold text-blue-700">
+                      Bebas {formatRp(safeSpendableRp)}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                <span className="truncate">Perlu Restock</span>
-                <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                  <span className="truncate">Perlu Restock</span>
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+                </div>
+                <div className="mt-1.5 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
+                  {criticalAndLowProducts.length}{" "}
+                  <span className="text-xs font-semibold text-slate-400 sm:text-sm">
+                    SKU
+                  </span>
+                </div>
+                <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                  <strong className="text-rose-600">
+                    {
+                      db.products.filter((p) => p.status === "CRITICAL_LOW")
+                        .length
+                    }{" "}
+                    kritis
+                  </strong>{" "}
+                  (&lt; 2 hari habis)
+                </div>
               </div>
-              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                {criticalAndLowProducts.length}{" "}
-                <span className="text-xs font-semibold text-slate-400 sm:text-sm">
-                  SKU
-                </span>
-              </div>
-              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
-                <strong className="text-rose-600">
-                  {
-                    db.products.filter((p) => p.status === "CRITICAL_LOW")
-                      .length
-                  }{" "}
-                  kritis
-                </strong>{" "}
-                (&lt; 2 hari habis)
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                <span className="truncate">Dead-Stock</span>
-                <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                  <span className="truncate">Dead-Stock</span>
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                </div>
+                <div className="mt-1.5 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
+                  {formatRp(deadStockLockedCapitalRp)}
+                </div>
+                <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                  Tertahan di{" "}
+                  <strong className="text-slate-900">
+                    {deadStockProducts.length} SKU
+                  </strong>{" "}
+                  (&ge; 35 hr)
+                </div>
               </div>
-              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                {formatRp(deadStockLockedCapitalRp)}
-              </div>
-              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
-                Tertahan di{" "}
-                <strong className="text-slate-900">
-                  {deadStockProducts.length} SKU
-                </strong>{" "}
-                (&ge; 35 hr)
-              </div>
-            </div>
 
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
-              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                <span className="truncate">Otorisasi HITL</span>
-                <ShieldAlert
-                  className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
-                    pendingApprovals.length > 0
-                      ? "text-amber-500"
-                      : "text-slate-400"
-                  }`}
-                />
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
+                  <span className="truncate">Otorisasi HITL</span>
+                  <ShieldAlert
+                    className={`h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4 ${
+                      pendingApprovals.length > 0
+                        ? "text-amber-500"
+                        : "text-slate-400"
+                    }`}
+                  />
+                </div>
+                <div className="mt-1.5 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
+                  {pendingApprovals.length}{" "}
+                  <span className="text-xs font-semibold text-slate-400 sm:text-sm">
+                    Antrean
+                  </span>
+                </div>
+                <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                  <strong className="text-slate-900">
+                    {db.purchaseOrders.length} PO
+                  </strong>{" "}
+                  &bull;{" "}
+                  <strong className="text-slate-900">
+                    {db.emailDispatches.length} Email
+                  </strong>
+                </div>
               </div>
-              <div className="mt-1.5 font-mono text-base font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                {pendingApprovals.length}{" "}
-                <span className="text-xs font-semibold text-slate-400 sm:text-sm">
-                  Antrean
-                </span>
-              </div>
-              <div className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
-                <strong className="text-slate-900">
-                  {db.purchaseOrders.length} PO
-                </strong>{" "}
-                &bull;{" "}
-                <strong className="text-slate-900">
-                  {db.emailDispatches.length} Email
-                </strong>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* TAB 1: COMMAND CENTER & HITL GATE */}
           {activeTab === "COMMAND_CENTER" && (
@@ -1377,7 +1428,7 @@ export function KasStokWorkspace({
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span
-                        className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 font-mono text-[11px] font-bold ${
+                        className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-bold tabular-nums ${
                           pendingApprovals.length > 0
                             ? "bg-amber-100 text-amber-900"
                             : "bg-slate-100 text-slate-600"
@@ -1593,11 +1644,77 @@ export function KasStokWorkspace({
                   <button
                     type="button"
                     onClick={handleExportInventoryCsv}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     Ekspor CSV
                   </button>
+                </div>
+              </div>
+
+              {/* Search Bar + Visual Stock Health Distribution Bar */}
+              <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-12">
+                <div className="relative lg:col-span-5">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={invSearch}
+                    onChange={(e) => setInvSearch(e.target.value)}
+                    placeholder="Cari nama produk, SKU, atau kategori..."
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-col justify-center rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2 lg:col-span-7">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-600 tabular-nums">
+                    <span>Distribusi Kesehatan Stok ({db.products.length} SKU)</span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-rose-500" />
+                        Kritis ({db.products.filter((p) => p.status === "CRITICAL_LOW").length})
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-amber-400" />
+                        Menipis ({db.products.filter((p) => p.status === "LOW").length})
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-indigo-400" />
+                        Dead-Stock ({deadStockProducts.length})
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-blue-600" />
+                        Aman ({db.products.filter((p) => p.status === "HEALTHY").length})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                    {[
+                      {
+                        count: db.products.filter((p) => p.status === "CRITICAL_LOW").length,
+                        cls: "bg-rose-500",
+                      },
+                      {
+                        count: db.products.filter((p) => p.status === "LOW").length,
+                        cls: "bg-amber-400",
+                      },
+                      {
+                        count: deadStockProducts.length,
+                        cls: "bg-indigo-400",
+                      },
+                      {
+                        count: db.products.filter((p) => p.status === "HEALTHY").length,
+                        cls: "bg-blue-600",
+                      },
+                    ].map((seg, idx) => (
+                      <div
+                        key={idx}
+                        className={seg.cls}
+                        style={{
+                          width: `${(seg.count / Math.max(1, db.products.length)) * 100}%`,
+                        }}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -1664,7 +1781,7 @@ export function KasStokWorkspace({
                           <div className="mt-3 grid grid-cols-2 gap-3 text-[11px] tabular-nums">
                             <div>
                               <div className="flex items-center justify-between">
-                                <span className="font-mono font-bold text-slate-900">
+                                <span className="font-bold text-slate-900">
                                   Stok: {prod.currentStock} {prod.unit}
                                 </span>
                                 <span className="text-[10px] text-slate-400">
@@ -1680,7 +1797,7 @@ export function KasStokWorkspace({
                             </div>
 
                             <div className="text-right">
-                              <div className="font-mono font-bold text-blue-700">
+                              <div className="font-bold text-blue-700">
                                 {formatRp(effectivePrice)}
                               </div>
                               <div className="text-[10px] text-slate-500">
@@ -1696,7 +1813,16 @@ export function KasStokWorkspace({
                               onClick={() => setStockModalProduct(prod)}
                               className="flex-1 rounded-lg bg-white py-1.5 text-center text-[11px] font-bold text-slate-800 ring-1 ring-slate-300 transition hover:bg-blue-50 hover:text-blue-700"
                             >
-                              Catat Jual / Ubah Stok
+                              Jual / Stok
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingProduct(prod)}
+                              title="Edit detail produk"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
                             </button>
                             <button
                               type="button"
@@ -1760,22 +1886,22 @@ export function KasStokWorkspace({
                             </td>
                             <td className="px-3 py-3">
                               <div className="flex items-center justify-between gap-2 text-[11px]">
-                                <span className="font-mono font-bold text-zinc-900">
+                                <span className="font-bold text-slate-900">
                                   {prod.currentStock} {prod.unit}
                                 </span>
-                                <span className="text-zinc-400">
+                                <span className="text-slate-400">
                                   min {prod.reorderPoint}
                                 </span>
                               </div>
-                              <div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-stone-200">
+                              <div className="mt-1 h-1.5 w-24 overflow-hidden rounded-full bg-slate-200">
                                 <div
                                   className={`h-full ${barColor}`}
                                   style={{ width: `${stockBarPct}%` }}
                                 />
                               </div>
                             </td>
-                            <td className="px-3 py-3 text-center text-zinc-600">
-                              <div className="font-mono">
+                            <td className="px-3 py-3 text-center text-slate-600">
+                              <div className="font-semibold">
                                 {prod.dailySalesVelocity}/hr
                               </div>
                               {prod.daysSinceLastSale >= 15 && (
@@ -1784,14 +1910,14 @@ export function KasStokWorkspace({
                                 </div>
                               )}
                             </td>
-                            <td className="px-3 py-3 text-right font-mono text-zinc-500">
+                            <td className="px-3 py-3 text-right text-slate-500">
                               {formatRp(prod.costPriceRp)}
                             </td>
-                            <td className="px-3 py-3 text-right font-mono">
-                              <div className="font-bold text-zinc-900">
+                            <td className="px-3 py-3 text-right">
+                              <div className="font-bold text-slate-900">
                                 {formatRp(effectivePrice)}
                               </div>
-                              <div className="text-[10px] text-zinc-500">
+                              <div className="text-[10px] text-slate-500">
                                 {prod.activeDiscountPercent > 0 ? (
                                   <span className="font-bold text-amber-700">
                                     Promo -{prod.activeDiscountPercent}%
@@ -1811,22 +1937,22 @@ export function KasStokWorkspace({
                             </td>
                             <td className="px-3 py-3 text-center">
                               {prod.status === "CRITICAL_LOW" && (
-                                <span className="rounded border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-700">
+                                <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
                                   KRITIS
                                 </span>
                               )}
                               {prod.status === "LOW" && (
-                                <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                                <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                                   MENIPIS
                                 </span>
                               )}
                               {prod.status === "DEAD_STOCK" && (
-                                <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-bold text-indigo-800">
+                                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
                                   DEAD-STOCK
                                 </span>
                               )}
                               {prod.status === "HEALTHY" && (
-                                <span className="rounded border border-stone-200 bg-stone-100 px-2 py-0.5 font-mono text-[10px] font-bold text-zinc-700">
+                                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                                   AMAN
                                 </span>
                               )}
@@ -1836,15 +1962,23 @@ export function KasStokWorkspace({
                                 <button
                                   type="button"
                                   onClick={() => setStockModalProduct(prod)}
-                                  className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-[11px] font-bold text-zinc-800 hover:border-blue-800 hover:text-[#1E3A8A]"
+                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:border-blue-600 hover:text-blue-700"
                                 >
                                   Jual / Stok
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setEditingProduct(prod)}
+                                  title="Edit detail produk"
+                                  className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => handleDeleteProduct(prod)}
                                   title="Hapus produk"
-                                  className="rounded-md border border-stone-200 p-1 text-zinc-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                                  className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -1912,7 +2046,7 @@ export function KasStokWorkspace({
                                   {formatRp(prod.sellingPriceRp)}
                                 </div>
                               )}
-                              <div className="font-mono text-base font-extrabold text-[#1E3A8A]">
+                              <div className="text-base font-extrabold text-blue-700 tabular-nums">
                                 {formatRp(effectivePrice)}
                               </div>
                             </div>
@@ -2003,14 +2137,14 @@ export function KasStokWorkspace({
                                   {formatRp(item.unitPriceRp)})
                                 </span>
                               </span>
-                              <span className="font-mono font-bold text-zinc-900">
+                              <span className="font-bold text-slate-900">
                                 {formatRp(item.subtotalRp)}
                               </span>
                             </div>
                           ))}
-                          <div className="flex items-center justify-between py-2 text-xs font-extrabold text-[#1E3A8A]">
+                          <div className="flex items-center justify-between py-2 text-xs font-extrabold text-blue-700">
                             <span>TOTAL NILAI PO</span>
-                            <span className="font-mono text-sm">
+                            <span className="text-sm">
                               {formatRp(po.totalAmountRp)}
                             </span>
                           </div>
@@ -2141,7 +2275,7 @@ export function KasStokWorkspace({
                     </div>
 
                     <div>
-                      <label className="block font-bold text-zinc-700">
+                      <label className="block font-bold text-slate-700">
                         Batas Maksimal Belanja Tanpa Izin (Rp)
                       </label>
                       <input
@@ -2152,12 +2286,12 @@ export function KasStokWorkspace({
                         onChange={(e) =>
                           setMaxAutoSpendRp(Number(e.target.value || 0))
                         }
-                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block font-bold text-zinc-700">
+                      <label className="block font-bold text-slate-700">
                         Cadangan Kas Aman Minimal Toko (Rp)
                       </label>
                       <input
@@ -2168,12 +2302,12 @@ export function KasStokWorkspace({
                         onChange={(e) =>
                           setMinSafeCashReserveRp(Number(e.target.value || 0))
                         }
-                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block font-bold text-zinc-700">
+                      <label className="block font-bold text-slate-700">
                         Batas Diskon Promo Otomatis (%)
                       </label>
                       <input
@@ -2184,7 +2318,7 @@ export function KasStokWorkspace({
                         onChange={(e) =>
                           setMaxAutoDiscountPercent(Number(e.target.value || 0))
                         }
-                        className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 font-mono font-semibold text-zinc-900 focus:border-[#1E3A8A] focus:outline-none"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
                     </div>
 
@@ -2236,22 +2370,22 @@ export function KasStokWorkspace({
                   </div>
 
                   <div>
-                    <label className="block font-semibold text-zinc-700">
+                    <label className="block font-semibold text-slate-700">
                       Kirim Email Uji Peringatan Stok ke:
                     </label>
-                    <div className="mt-1.5 flex gap-2">
+                    <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
                       <input
                         type="email"
                         value={testEmailTarget}
                         onChange={(e) => setTestEmailTarget(e.target.value)}
                         placeholder="owner.demo@demo.kasstok.id"
-                        className="min-w-0 flex-1 rounded-lg border border-stone-300 px-3 py-2 font-mono text-xs"
+                        className="min-w-0 flex-1 rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                       />
                       <button
                         type="button"
                         disabled={isTestingEmail || !testEmailTarget.trim()}
                         onClick={handleTestResendEmail}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#18181B] px-3 py-2 font-bold text-white hover:bg-[#1E3A8A] disabled:opacity-50"
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 font-bold text-white transition hover:bg-blue-700 disabled:opacity-50"
                       >
                         <Mail className="h-3.5 w-3.5" />
                         {isTestingEmail ? "Mengirim..." : "Tes Resend"}
