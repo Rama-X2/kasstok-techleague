@@ -251,6 +251,9 @@ export async function updateGuardrails(
     details: `Email notifikasi Resend: ${db.guardrails.alertRecipientEmail}`,
     badge: "GUARDED",
   });
+  if (db.auditLogs.length > 100) {
+    db.auditLogs = db.auditLogs.slice(0, 100);
+  }
   saveDatabase(db);
   await flushDatabaseToCloud();
   return db.guardrails;
@@ -266,6 +269,9 @@ export function appendAuditLog(
     timestamp: new Date().toISOString(),
   };
   db.auditLogs.unshift(created);
+  if (db.auditLogs.length > 100) {
+    db.auditLogs = db.auditLogs.slice(0, 100);
+  }
   saveDatabase(db);
   return created;
 }
@@ -371,12 +377,22 @@ export async function createProductInStore(input: {
 }): Promise<{ product: Product; db: KasStokDatabase }> {
   await loadDatabase();
   const db = getDatabase();
+  const normalizedSku = input.sku.trim().toUpperCase();
+  const duplicateSku = db.products.find(
+    (p) => p.sku.trim().toUpperCase() === normalizedSku
+  );
+  if (duplicateSku) {
+    throw new Error(
+      `Kode SKU "${normalizedSku}" sudah terdaftar di gudang (${duplicateSku.name}). Gunakan kode SKU yang unik.`
+    );
+  }
+
   const nextNum = String(db.products.length + 1).padStart(3, "0");
   const id = `PRD-${nextNum}-${Math.random().toString(36).slice(2, 4).toUpperCase()}`;
 
   const raw = {
     id,
-    sku: input.sku.trim().toUpperCase(),
+    sku: normalizedSku,
     name: input.name.trim(),
     category: input.category.trim() || "Produk UMKM",
     currentStock: Math.max(0, Math.round(input.currentStock)),
@@ -582,6 +598,10 @@ export async function deleteProductFromStore(
   const target = db.products.find((p) => p.id === productId);
   if (!target) throw new Error("Produk tidak ditemukan.");
   db.products = db.products.filter((p) => p.id !== productId);
+  db.suppliers = db.suppliers.map((sup) => ({
+    ...sup,
+    offers: sup.offers.filter((offer) => offer.productId !== productId),
+  }));
   appendAuditLog({
     actor: "HUMAN_OWNER",
     actorLabel: db.store.ownerName,

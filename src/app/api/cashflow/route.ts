@@ -12,9 +12,17 @@ export async function POST(req: NextRequest) {
       description?: string;
     };
 
-    if (!body.type || !body.amountRp) {
+    const amountRp = Number(body.amountRp);
+    if (
+      (body.type !== "IN" && body.type !== "OUT") ||
+      !Number.isFinite(amountRp) ||
+      amountRp < 1000
+    ) {
       return NextResponse.json(
-        { error: "Jenis transaksi dan nominal Rupiah wajib diisi." },
+        {
+          error:
+            "Jenis transaksi harus IN/OUT dan nominal minimal Rp1.000 (tidak boleh negatif).",
+        },
         { status: 400 }
       );
     }
@@ -22,7 +30,7 @@ export async function POST(req: NextRequest) {
     const result = await recordManualCashTransaction({
       type: body.type,
       category: body.category || "Operasional Toko",
-      amountRp: Number(body.amountRp),
+      amountRp,
       description: body.description || "Pencatatan kas manual",
     });
 

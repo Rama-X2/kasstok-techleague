@@ -88,6 +88,7 @@ export interface EmailDispatchRecord {
   category: "PURCHASE_ORDER" | "LOW_STOCK_ALERT" | "PROMO_CAMPAIGN" | "TEST";
   delivered: boolean;
   mode: "LIVE_RESEND_API" | "SIMULATED_EMAIL";
+  sandboxRouted?: boolean;
   resendMessageId?: string;
   textPreview: string;
   errorDetail?: string;

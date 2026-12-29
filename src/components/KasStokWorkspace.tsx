@@ -384,25 +384,31 @@ export function KasStokWorkspace({
     supplierId: string;
   }) => {
     setErrorMessage(null);
-    const res = await fetch("/api/products", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setErrorMessage(out.error || "Gagal menambah produk.");
-      return;
-    }
-    setDb(out.db);
-    if (
-      out.product.status === "CRITICAL_LOW" ||
-      out.product.status === "LOW"
-    ) {
-      setProactiveLowStockProduct(out.product);
-    } else {
-      setBannerMessage(
-        `Barang baru "${out.product.name}" (${out.product.sku}) berhasil ditambahkan ke gudang.`
+    try {
+      const res = await fetch("/api/products", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal menambah produk.");
+        return;
+      }
+      setDb(out.db);
+      if (
+        out.product.status === "CRITICAL_LOW" ||
+        out.product.status === "LOW"
+      ) {
+        setProactiveLowStockProduct(out.product);
+      } else {
+        setBannerMessage(
+          `Barang baru "${out.product.name}" (${out.product.sku}) berhasil ditambahkan ke gudang.`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat menambah produk."
       );
     }
   };
@@ -414,26 +420,32 @@ export function KasStokWorkspace({
     channel: string;
   }) => {
     setErrorMessage(null);
-    const res = await fetch("/api/products", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setErrorMessage(out.error || "Gagal memperbarui stok.");
-      return;
-    }
-    setDb(out.db);
-    if (out.droppedIntoLowStock) {
-      setProactiveLowStockProduct(out.product);
-      setBannerMessage(null);
-    } else {
-      setProactiveLowStockProduct(null);
-      setBannerMessage(
-        data.mode === "RECORD_SALE"
-          ? `Penjualan ${out.product.name} tercatat! Pendapatan +${formatRp(out.saleRevenueRp)} masuk ke Saldo Kas.`
-          : `Stok ${out.product.name} diperbarui menjadi ${out.product.currentStock} ${out.product.unit}.`
+    try {
+      const res = await fetch("/api/products", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal memperbarui stok.");
+        return;
+      }
+      setDb(out.db);
+      if (out.droppedIntoLowStock) {
+        setProactiveLowStockProduct(out.product);
+        setBannerMessage(null);
+      } else {
+        setProactiveLowStockProduct(null);
+        setBannerMessage(
+          data.mode === "RECORD_SALE"
+            ? `Penjualan ${out.product.name} tercatat! Pendapatan +${formatRp(out.saleRevenueRp)} masuk ke Saldo Kas.`
+            : `Stok ${out.product.name} diperbarui menjadi ${out.product.currentStock} ${out.product.unit}.`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat memperbarui stok."
       );
     }
   };
@@ -450,32 +462,47 @@ export function KasStokWorkspace({
     unit: string;
   }) => {
     setErrorMessage(null);
-    const res = await fetch("/api/products", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setErrorMessage(out.error || "Gagal memperbarui detail produk.");
-      return;
+    try {
+      const res = await fetch("/api/products", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal memperbarui detail produk.");
+        return;
+      }
+      setDb(out.db);
+      setBannerMessage(
+        `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat mengedit produk."
+      );
     }
-    setDb(out.db);
-    setBannerMessage(
-      `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
-    );
   };
 
   const handleDeleteProduct = async (prod: Product) => {
     if (!confirm(`Hapus "${prod.name}" dari gudang?`)) return;
-    const res = await fetch(
-      `/api/products?id=${encodeURIComponent(prod.id)}`,
-      { method: "DELETE" }
-    );
-    const out = await res.json();
-    if (res.ok) {
+    setErrorMessage(null);
+    try {
+      const res = await fetch(
+        `/api/products?id=${encodeURIComponent(prod.id)}`,
+        { method: "DELETE" }
+      );
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal menghapus produk.");
+        return;
+      }
       setDb(out.db);
       setBannerMessage(`Produk "${prod.name}" dihapus dari gudang.`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat menghapus produk."
+      );
     }
   };
 
@@ -487,20 +514,26 @@ export function KasStokWorkspace({
     paymentTerms: string;
   }) => {
     setErrorMessage(null);
-    const res = await fetch("/api/suppliers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setErrorMessage(out.error || "Gagal menambah pemasok.");
-      return;
+    try {
+      const res = await fetch("/api/suppliers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal menambah pemasok.");
+        return;
+      }
+      setDb(out.db);
+      setBannerMessage(
+        `Pemasok B2B baru "${out.supplier.name}" (${out.supplier.email}) berhasil ditambahkan.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat menambah pemasok."
+      );
     }
-    setDb(out.db);
-    setBannerMessage(
-      `Pemasok B2B baru "${out.supplier.name}" (${out.supplier.email}) berhasil ditambahkan.`
-    );
   };
 
   const handleAddCash = async (data: {
@@ -510,20 +543,26 @@ export function KasStokWorkspace({
     description: string;
   }) => {
     setErrorMessage(null);
-    const res = await fetch("/api/cashflow", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(data),
-    });
-    const out = await res.json();
-    if (!res.ok) {
-      setErrorMessage(out.error || "Gagal mencatat transaksi kas.");
-      return;
+    try {
+      const res = await fetch("/api/cashflow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal mencatat transaksi kas.");
+        return;
+      }
+      setDb(out.db);
+      setBannerMessage(
+        `Transaksi ${data.type === "IN" ? "Kas Masuk" : "Kas Keluar"} senilai ${formatRp(data.amountRp)} berhasil dicatat.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat mencatat kas."
+      );
     }
-    setDb(out.db);
-    setBannerMessage(
-      `Transaksi ${data.type === "IN" ? "Kas Masuk" : "Kas Keluar"} senilai ${formatRp(data.amountRp)} berhasil dicatat.`
-    );
   };
 
   const handleResolveApproval = async (
@@ -555,7 +594,13 @@ export function KasStokWorkspace({
       setDb(data.db);
 
       const emailInfo = data.emailDispatch
-        ? ` Email Resend (${data.emailDispatch.mode === "LIVE_RESEND_API" ? "Terkirim Live" : "Simulasi Preview"}) ke ${data.emailDispatch.to}.`
+        ? ` Email Resend (${
+            data.emailDispatch.mode === "LIVE_RESEND_API"
+              ? data.emailDispatch.sandboxRouted
+                ? "Terkirim Live - Rute Sandbox"
+                : "Terkirim Live"
+              : "Simulasi Preview"
+          }) ke ${data.emailDispatch.to}.`
         : "";
 
       if (data.createdPo) {
@@ -592,11 +637,19 @@ export function KasStokWorkspace({
   };
 
   const handleClearPendingQueue = async () => {
-    const res = await fetch("/api/approvals", { method: "DELETE" });
-    if (res.ok) {
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/approvals", { method: "DELETE" });
+      if (!res.ok) {
+        throw new Error("Gagal membersihkan antrean draf.");
+      }
       const data = await res.json();
       setDb(data.db);
       setBannerMessage("Antrean draf persetujuan telah dibersihkan.");
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal membersihkan antrean."
+      );
     }
   };
 
@@ -646,9 +699,14 @@ export function KasStokWorkspace({
       const data = await res.json();
       setDb(data.db);
       if (data.dispatch?.delivered) {
+        const msgIdInfo = data.dispatch.resendMessageId
+          ? ` (ID: ${data.dispatch.resendMessageId})`
+          : "";
         setBannerMessage(
           data.dispatch.mode === "LIVE_RESEND_API"
-            ? `Email HTML peringatan stok berhasil dikirim LIVE via Resend ke ${data.dispatch.to}! Cek inbox Gmail Anda.`
+            ? data.dispatch.sandboxRouted
+              ? `Email HTML peringatan stok berhasil diproses LIVE via Resend${msgIdInfo} untuk "${data.dispatch.to}" melalui rute sandbox aman (pengirim onboarding@resend.dev otomatis mengarahkan ke kotak masuk pemilik akun Resend tanpa domain kustom).`
+              : `Email HTML peringatan stok berhasil dikirim LIVE via Resend${msgIdInfo} ke ${data.dispatch.to}!`
             : `Email uji dicatat pada Simulator Preview (${data.dispatch.to}). Tambahkan RESEND_API_KEY di .env.local untuk kirim ke inbox nyata.`
         );
       } else {
@@ -656,6 +714,10 @@ export function KasStokWorkspace({
           data.dispatch?.errorDetail || "Gagal mengirim email via Resend."
         );
       }
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat tes Resend."
+      );
     } finally {
       setIsTestingEmail(false);
     }
@@ -710,6 +772,10 @@ export function KasStokWorkspace({
       setTestEmailTarget(data.db.guardrails.alertRecipientEmail);
       setBannerMessage(
         "Data simulasi toko dikembalikan ke kondisi awal (Kas Rp8.450.000, 13 SKU)."
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal mereset data simulasi."
       );
     } finally {
       setIsResetting(false);

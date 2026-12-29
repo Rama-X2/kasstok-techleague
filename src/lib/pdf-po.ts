@@ -4,6 +4,14 @@ export function formatRp(amount: number): string {
   return `Rp${Math.round(amount).toLocaleString("id-ID")}`;
 }
 
+function escapeHtml(text: string): string {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
 export function openPrintablePurchaseOrder(
   po: PurchaseOrder,
   store: StoreProfile
@@ -21,8 +29,8 @@ export function openPrintablePurchaseOrder(
       (item, idx) => `
       <tr>
         <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;text-align:center;color:#71717a;">${idx + 1}</td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;font-family:'JetBrains Mono',monospace;font-size:12px;color:#3f3f46;">${item.sku}</td>
-        <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;font-weight:600;color:#18181b;">${item.productName}</td>
+        <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;font-family:'JetBrains Mono',monospace;font-size:12px;color:#3f3f46;">${escapeHtml(item.sku)}</td>
+        <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;font-weight:600;color:#18181b;">${escapeHtml(item.productName)}</td>
         <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;text-align:right;font-variant-numeric:tabular-nums;">${item.quantity} pcs</td>
         <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;text-align:right;font-variant-numeric:tabular-nums;color:#52525b;">${formatRp(item.unitPriceRp)}</td>
         <td style="padding:11px 12px;border-bottom:1px solid #e4e4e7;text-align:right;font-weight:700;font-variant-numeric:tabular-nums;color:#18181b;">${formatRp(item.subtotalRp)}</td>
@@ -34,7 +42,7 @@ export function openPrintablePurchaseOrder(
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <title>${po.poNumber} - ${store.storeName}</title>
+  <title>${escapeHtml(po.poNumber)} - ${escapeHtml(store.storeName)}</title>
   <style>
     body {
       font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -126,11 +134,11 @@ export function openPrintablePurchaseOrder(
     <div>
       <div class="badge">Dokumen Pengadaan Terotorisasi (HITL)</div>
       <h1 style="margin:10px 0 4px;font-size:24px;letter-spacing:-0.02em;color:#18181b;">PURCHASE ORDER</h1>
-      <div style="font-size:13px;color:#52525b;">No. Referensi: <strong style="font-family:monospace;color:#1e3a8a;">${po.poNumber}</strong></div>
+      <div style="font-size:13px;color:#52525b;">No. Referensi: <strong style="font-family:monospace;color:#1e3a8a;">${escapeHtml(po.poNumber)}</strong></div>
     </div>
     <div style="text-align:right;font-size:13px;line-height:1.55;">
       <div style="font-weight:800;font-size:17px;letter-spacing:-0.02em;color:#18181b;">KasStok</div>
-      <div style="color:#52525b;">${store.storeName}</div>
+      <div style="color:#52525b;">${escapeHtml(store.storeName)}</div>
       <div style="font-size:12px;color:#71717a;">Otorisasi: ${new Date(po.approvedAt).toLocaleString("id-ID")}</div>
     </div>
   </div>
@@ -138,14 +146,14 @@ export function openPrintablePurchaseOrder(
   <div class="grid">
     <div class="box">
       <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;color:#1e3a8a;margin-bottom:6px;">PEMESAN (BUYER)</div>
-      <div><strong>${store.storeName}</strong></div>
-      <div>Penanggung Jawab: ${store.ownerName}</div>
-      <div style="color:#52525b;">${store.businessCategory}</div>
+      <div><strong>${escapeHtml(store.storeName)}</strong></div>
+      <div>Penanggung Jawab: ${escapeHtml(store.ownerName)}</div>
+      <div style="color:#52525b;">${escapeHtml(store.businessCategory)}</div>
     </div>
     <div class="box">
       <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;color:#1e3a8a;margin-bottom:6px;">MITRA PEMASOK (SUPPLIER)</div>
-      <div><strong>${po.supplierName}</strong> - ${po.supplierCity}</div>
-      <div>Kontak Email: <span style="font-family:monospace;">${po.supplierEmail}</span></div>
+      <div><strong>${escapeHtml(po.supplierName)}</strong> - ${escapeHtml(po.supplierCity)}</div>
+      <div>Kontak Email: <span style="font-family:monospace;">${escapeHtml(po.supplierEmail)}</span></div>
       <div style="color:#52525b;">Estimasi Pengiriman: ${po.leadTimeDays} Hari Kerja</div>
     </div>
   </div>
@@ -179,15 +187,15 @@ export function openPrintablePurchaseOrder(
 
   <div class="box" style="margin-top:22px;">
     <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;color:#52525b;margin-bottom:4px;">CATATAN PENGIRIMAN & VERIFIKASI</div>
-    <div>${po.notes || "-"}</div>
+    <div>${escapeHtml(po.notes || "-")}</div>
     <div style="margin-top:8px;color:#1e3a8a;font-size:12px;">
-      Disusun oleh Agen Operasional KasStok &bull; Divalidasi oleh ${po.approvedBy} &bull; Status Email Resend: ${po.emailDelivered ? "Terkirim" : "Pending"} (${po.emailMode})
+      Disusun oleh Agen Operasional KasStok &bull; Divalidasi oleh ${escapeHtml(po.approvedBy)} &bull; Status Email Resend: ${po.emailDelivered ? "Terkirim" : "Pending"} (${escapeHtml(po.emailMode)})
     </div>
   </div>
 
   <div class="footer">
     <div>KasStok Operations - Data Sintetis Demo Tech League 2026</div>
-    <div>Validator: <strong>${po.approvedBy}</strong></div>
+    <div>Validator: <strong>${escapeHtml(po.approvedBy)}</strong></div>
   </div>
 </body>
 </html>`;

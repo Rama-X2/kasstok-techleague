@@ -27,7 +27,9 @@ export function AddProductModal({
   onClose,
   onSubmit,
 }: AddProductModalProps) {
-  const [sku, setSku] = useState("UMK-NEW-01");
+  const [sku, setSku] = useState(
+    () => `UMK-${String(Math.floor(100 + Math.random() * 899))}`
+  );
   const [name, setName] = useState("");
   const [category, setCategory] = useState("Fashion Muslim");
   const [currentStock, setCurrentStock] = useState(5);
