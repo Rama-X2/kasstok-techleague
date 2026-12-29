@@ -181,6 +181,7 @@ export function KasStokWorkspace({
   );
   const [showAddSupplier, setShowAddSupplier] = useState(false);
   const [showAddCash, setShowAddCash] = useState(false);
+  const [showAllOrders, setShowAllOrders] = useState(false);
 
   // Inventory filters
   const [invFilter, setInvFilter] = useState<
@@ -1540,17 +1541,29 @@ export function KasStokWorkspace({
                           12 Tools Aktif: Gudang, Kas, Order Pembeli, Dokumen
                           PDF/CSV, PO &amp; Resend
                         </span>
-                        <button
-                          type="button"
-                          disabled={isRunningAgent || !promptInput.trim()}
-                          onClick={() => handleRunAgent()}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                          {isRunningAgent
-                            ? "Agen Bekerja..."
-                            : "Jalankan Agen AI"}
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {promptInput.trim().length > 0 && (
+                            <button
+                              type="button"
+                              disabled={isRunningAgent}
+                              onClick={() => setPromptInput("")}
+                              className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-40"
+                            >
+                              Bersihkan
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isRunningAgent || !promptInput.trim()}
+                            onClick={() => handleRunAgent()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            {isRunningAgent
+                              ? "Agen Bekerja..."
+                              : "Jalankan Agen AI"}
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1725,34 +1738,50 @@ export function KasStokWorkspace({
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={isRunningAgent}
-                      onClick={() => {
-                        const p =
-                          "Berapa orang yang sudah melakukan order saat ini? Tampilkan jumlah pembeli unik, repeat order, dan buatkan dokumen laporan penjualan.";
-                        setPromptInput(p);
-                        handleRunAgent(p);
-                      }}
-                      className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100"
-                    >
-                      Analisis di Agen AI
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {db.customerOrders.length > 6 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllOrders((v) => !v)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
+                        >
+                          {showAllOrders
+                            ? "Ringkas"
+                            : `Semua (${db.customerOrders.length})`}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={isRunningAgent}
+                        onClick={() => {
+                          const p =
+                            "Berapa orang yang sudah melakukan order saat ini? Tampilkan jumlah pembeli unik, repeat order, dan buatkan dokumen laporan penjualan.";
+                          setPromptInput(p);
+                          handleRunAgent(p);
+                        }}
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100"
+                      >
+                        Analisis di Agen AI
+                      </button>
+                    </div>
                   </div>
 
                   <div className="p-4 sm:p-5">
                     {/* Mobile stacked orders */}
                     <div className="space-y-2.5 sm:hidden">
-                      {db.customerOrders.slice(0, 5).map((ord) => (
+                      {(showAllOrders
+                        ? db.customerOrders
+                        : db.customerOrders.slice(0, 5)
+                      ).map((ord) => (
                         <div
                           key={ord.id}
                           className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs tabular-nums"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[10.5px] font-bold text-blue-700">
+                            <span className="whitespace-nowrap font-mono text-[10.5px] font-bold text-blue-700">
                               {ord.orderNumber}
                             </span>
-                            <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                            <span className="whitespace-nowrap rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
                               {ord.channel}
                             </span>
                           </div>
@@ -1784,9 +1813,12 @@ export function KasStokWorkspace({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {db.customerOrders.slice(0, 6).map((ord) => (
+                          {(showAllOrders
+                            ? db.customerOrders
+                            : db.customerOrders.slice(0, 6)
+                          ).map((ord) => (
                             <tr key={ord.id} className="hover:bg-slate-50/80">
-                              <td className="px-3 py-2.5">
+                              <td className="whitespace-nowrap px-3 py-2.5">
                                 <div className="font-mono text-[11px] font-bold text-slate-900">
                                   {ord.orderNumber}
                                 </div>
@@ -1794,23 +1826,23 @@ export function KasStokWorkspace({
                                   {ord.customerCode}
                                 </div>
                               </td>
-                              <td className="px-3 py-2.5">
-                                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700">
+                              <td className="whitespace-nowrap px-3 py-2.5">
+                                <span className="inline-block whitespace-nowrap rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700">
                                   {ord.channel}
                                 </span>
                               </td>
                               <td className="px-3 py-2.5">
-                                <div className="max-w-[190px] truncate font-medium text-slate-800">
+                                <div className="max-w-[175px] truncate font-medium text-slate-800">
                                   {ord.productName}
                                 </div>
                                 <div className="text-[10px] text-slate-400">
                                   {ord.quantity} unit
                                 </div>
                               </td>
-                              <td className="px-3 py-2.5 text-right font-bold text-slate-900">
+                              <td className="whitespace-nowrap px-3 py-2.5 text-right font-bold text-slate-900">
                                 {formatRp(ord.totalAmountRp)}
                               </td>
-                              <td className="px-3 py-2.5 text-center">
+                              <td className="whitespace-nowrap px-3 py-2.5 text-center">
                                 <span
                                   className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
                                     ord.status === "SELESAI"
@@ -1832,8 +1864,11 @@ export function KasStokWorkspace({
                 </div>
               </div>
 
-              {/* Right 5 Columns: HITL Approval Gate + Outgoing Email & PO Proof */}
-              <div id="hitl-approval-gate" className="space-y-5 xl:col-span-5">
+              {/* Right 5 Columns: Sticky HITL Approval Gate + Outgoing Email & PO Proof */}
+              <div
+                id="hitl-approval-gate"
+                className="space-y-5 xl:sticky xl:top-6 xl:col-span-5 xl:self-start"
+              >
                 <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
                   <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
                     <div className="flex items-center gap-2">
@@ -1936,7 +1971,9 @@ export function KasStokWorkspace({
                               <span className="font-mono text-[10px] font-bold text-blue-700">
                                 {em.category} &bull;{" "}
                                 {em.mode === "LIVE_RESEND_API"
-                                  ? "RESEND LIVE"
+                                  ? em.sandboxRouted
+                                    ? "RESEND LIVE (SANDBOX)"
+                                    : "RESEND LIVE"
                                   : "PREVIEW LOKAL"}
                               </span>
                               <span
@@ -2910,12 +2947,20 @@ export function KasStokWorkspace({
         </main>
       </div>
 
-      {/* Floating AI Assistant Popup (Available on Every Page - Desktop & Mobile) */}
+      {/* Floating AI Assistant Popup (Two-Way Synced with Main Command Center & Persisted History) */}
       <FloatingAgentChat
         store={db.store}
+        agentRuns={db.agentRuns}
+        pendingApprovals={db.pendingApprovals}
+        generatedReports={db.generatedReports}
+        activeRunId={latestRun?.id}
         geminiConfigured={runtimeInfo.geminiConfigured}
         geminiModel={runtimeInfo.geminiModel}
         pendingApprovalsCount={pendingApprovals.length}
+        onSelectRun={(run) => {
+          setLatestRun(run);
+          setActiveTab("COMMAND_CENTER");
+        }}
         onAgentResponse={(updatedDb, run, newApprovals) => {
           setDb(updatedDb);
           setLatestRun(run);

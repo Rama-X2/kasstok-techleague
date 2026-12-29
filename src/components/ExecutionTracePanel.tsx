@@ -108,6 +108,25 @@ function FormattedAgentReport({ content }: { content: string }) {
       return;
     }
 
+    const numSectionMatch = line.match(/^(\d+)\.\s+(.+)$/);
+    if (numSectionMatch) {
+      flushBullets(`num-${index}`);
+      blocks.push(
+        <div
+          key={`num-${index}`}
+          className="mt-3.5 mb-1.5 flex items-start gap-2 text-[13px] font-bold text-slate-900"
+        >
+          <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-blue-600/10 text-[11px] font-bold text-blue-700 tabular-nums">
+            {numSectionMatch[1]}
+          </span>
+          <span className="leading-snug">
+            {renderInlineFormatting(numSectionMatch[2])}
+          </span>
+        </div>
+      );
+      return;
+    }
+
     if (
       line.startsWith("- ") ||
       line.startsWith("* ") ||
@@ -155,6 +174,7 @@ export function ExecutionTracePanel({
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>(
     {}
   );
+  const [expandFullTrace, setExpandFullTrace] = useState(false);
 
   const toggleStep = (id: string) => {
     setExpandedSteps((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -353,21 +373,40 @@ export function ExecutionTracePanel({
 
       {/* Vertical Timeline Inspector */}
       <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-        <div className="border-b border-slate-200/80 bg-slate-50/80 px-4 py-3.5 sm:px-5">
-          <h4 className="text-sm font-bold tracking-tight text-slate-900">
-            Jejak Eksekusi Sistem (Tool Calling Inspector)
-          </h4>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Klik{" "}
-            <span className="font-mono font-semibold text-slate-700">
-              Payload
-            </span>{" "}
-            pada langkah mana saja untuk memeriksa argumen dan keluaran JSON
-            asli.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/80 px-4 py-3.5 sm:px-5">
+          <div>
+            <h4 className="text-sm font-bold tracking-tight text-slate-900">
+              Jejak Eksekusi Sistem (Tool Calling Inspector)
+            </h4>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Klik{" "}
+              <span className="font-mono font-semibold text-slate-700">
+                Payload
+              </span>{" "}
+              pada langkah mana saja untuk memeriksa argumen dan keluaran JSON
+              asli.
+            </p>
+          </div>
+          {latestRun.steps.length > 6 && (
+            <button
+              type="button"
+              onClick={() => setExpandFullTrace((v) => !v)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
+            >
+              {expandFullTrace
+                ? "Ringkas Panel"
+                : `Perluas Penuh (${latestRun.steps.length})`}
+            </button>
+          )}
         </div>
 
-        <div className="p-4 sm:p-5">
+        <div
+          className={`p-4 sm:p-5 ${
+            !expandFullTrace && latestRun.steps.length > 6
+              ? "max-h-[430px] overflow-y-auto"
+              : ""
+          }`}
+        >
           <div className="relative ml-3 space-y-3 border-l-2 border-slate-200 pl-5">
             {latestRun.steps.map((step) => {
               const hasPayload = step.payload !== undefined;

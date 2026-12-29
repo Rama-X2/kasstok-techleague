@@ -1,17 +1,19 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
   ChevronDown,
   ChevronRight,
+  Clock,
   Download,
   FileText,
+  History,
   Loader2,
   MessageSquare,
+  Plus,
   Printer,
-  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -30,7 +32,7 @@ import {
   openPrintableBusinessReport,
 } from "@/lib/report-export";
 
-interface ChatMessage {
+interface LocalChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -42,9 +44,14 @@ interface ChatMessage {
 
 interface FloatingAgentChatProps {
   store: StoreProfile;
+  agentRuns: AgentRunRecord[];
+  pendingApprovals: PendingApproval[];
+  generatedReports: GeneratedReport[];
+  activeRunId?: string | null;
   geminiConfigured: boolean;
   geminiModel: string;
   pendingApprovalsCount: number;
+  onSelectRun: (run: AgentRunRecord) => void;
   onAgentResponse: (
     updatedDb: KasStokDatabase,
     run: AgentRunRecord,
@@ -59,6 +66,14 @@ const STARTER_CHIPS = [
   "Audit stok kritis & siapkan PO aman kas",
   "Buatkan dokumen laporan pemesanan (PO)",
 ];
+
+function summarizePromptForChat(prompt: string): string {
+  if (prompt.includes("```csv")) {
+    const firstLine = prompt.split("\n")[0]?.trim() || "Analisis berkas CSV harian";
+    return `${firstLine.replace(/:$/, "")} [Berkas CSV terlampir]`;
+  }
+  return prompt;
+}
 
 function renderChatInline(text: string): React.ReactNode[] {
   const tokens = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -198,50 +213,135 @@ function ChatMarkdownBody({ content }: { content: string }) {
 
 export function FloatingAgentChat({
   store,
+  agentRuns,
+  pendingApprovals,
+  generatedReports,
+  activeRunId,
   geminiConfigured,
   geminiModel,
   pendingApprovalsCount,
+  onSelectRun,
   onAgentResponse,
   onJumpToApprovals,
 }: FloatingAgentChatProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
-  const [lastInteractionId, setLastInteractionId] = useState<string | undefined>(
-    undefined
-  );
+  const [optimisticUserPrompt, setOptimisticUserPrompt] = useState<
+    string | null
+  >(null);
+  const [errorTurn, setErrorTurn] = useState<LocalChatTurn | null>(null);
+  // Optional cutoff timestamp when user clicks "Sesi Baru" so screen starts clean while keeping all past runs in Riwayat
+  const [freshThreadSinceMs, setFreshThreadSinceMs] = useState<number>(0);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>(
     {}
   );
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome-msg",
-      role: "assistant",
-      timestamp: new Date().toISOString(),
-      content:
-        "Halo! Saya **KasStok AI**. Anda bisa menanyakan jumlah pembeli/order, kondisi kas, stok gudang, atau meminta saya menyusun **Dokumen Laporan PDF & CSV** (penjualan, stok, pemesanan PO) serta draf pengadaan.\n\nSeluruh aksi penting tetap berhenti di Gerbang Persetujuan (HITL) sebelum dijalankan.",
-    },
-  ]);
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
+  // If DB was reset (agentRuns becomes empty), clear fresh thread cutoff & error
   useEffect(() => {
-    if (isOpen) {
+    if (agentRuns.length === 0) {
+      setFreshThreadSinceMs(0);
+      setErrorTurn(null);
+    }
+  }, [agentRuns.length]);
+
+  // Build unified, two-way synced messages from persisted db.agentRuns (oldest -> newest)
+  const syncedMessages: LocalChatTurn[] = useMemo(() => {
+    const welcome: LocalChatTurn = {
+      id: "welcome-msg",
+      role: "assistant",
+      timestamp: agentRuns[agentRuns.length - 1]?.createdAt || new Date().toISOString(),
+      content:
+        "Halo! Saya **KasStok AI**. Percakapan ini **tersinkron penuh** dengan menu utama **Agen AI Operasional**.\n\nTanyakan jumlah pembeli/order, kondisi kas, stok gudang, atau minta **Dokumen Laporan PDF & CSV** serta draf pengadaan (HITL).",
+    };
+
+    const visibleRuns = [...agentRuns]
+      .reverse()
+      .filter((r) => {
+        if (!freshThreadSinceMs) return true;
+        return new Date(r.createdAt).getTime() >= freshThreadSinceMs;
+      });
+
+    const turns: LocalChatTurn[] = [welcome];
+    for (const run of visibleRuns) {
+      turns.push({
+        id: `USR-${run.id}`,
+        role: "user",
+        content: summarizePromptForChat(run.userPrompt),
+        timestamp: run.createdAt,
+        run,
+      });
+
+      const runApprovals = pendingApprovals.filter((a) =>
+        run.triggeredApprovalIds?.includes(a.id)
+      );
+      const runReports = generatedReports.filter((rep) =>
+        run.generatedReportIds?.includes(rep.id)
+      );
+
+      turns.push({
+        id: `AI-${run.id}`,
+        role: "assistant",
+        content: run.finalReply,
+        timestamp: run.createdAt,
+        run,
+        triggeredApprovals: runApprovals,
+        generatedReports: runReports,
+      });
+    }
+
+    if (optimisticUserPrompt) {
+      turns.push({
+        id: "USR-PENDING",
+        role: "user",
+        content: optimisticUserPrompt,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (errorTurn) {
+      turns.push(errorTurn);
+    }
+
+    return turns;
+  }, [
+    agentRuns,
+    pendingApprovals,
+    generatedReports,
+    freshThreadSinceMs,
+    optimisticUserPrompt,
+    errorTurn,
+  ]);
+
+  // Continue Gemini context automatically from the latest run (even if it ran in Command Center!)
+  const latestInteractionId = useMemo(() => {
+    const newest = agentRuns[0];
+    if (!newest) return undefined;
+    if (
+      freshThreadSinceMs &&
+      new Date(newest.createdAt).getTime() < freshThreadSinceMs
+    ) {
+      return undefined;
+    }
+    return newest.interactionId;
+  }, [agentRuns, freshThreadSinceMs]);
+
+  useEffect(() => {
+    if (isOpen && !showHistoryDrawer) {
       scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages, isOpen, isSending]);
+  }, [syncedMessages.length, isOpen, isSending, showHistoryDrawer]);
 
   const sendMessage = async (textOverride?: string) => {
     const prompt = (textOverride ?? input).trim();
     if (!prompt || isSending) return;
 
-    const userMsg: ChatMessage = {
-      id: `USR-${Date.now()}`,
-      role: "user",
-      content: prompt,
-      timestamp: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, userMsg]);
+    setShowHistoryDrawer(false);
+    setErrorTurn(null);
+    setOptimisticUserPrompt(prompt);
     setInput("");
     setIsSending(true);
 
@@ -251,7 +351,7 @@ export function FloatingAgentChat({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
-          previousInteractionId: lastInteractionId,
+          previousInteractionId: latestInteractionId,
         }),
       });
       const rawText = await res.text();
@@ -275,54 +375,37 @@ export function FloatingAgentChat({
         throw new Error(data.error || "Gagal menghubungi agen AI.");
       }
 
-      const run = data.run;
-      const newApprovals = data.newApprovals || [];
-      const generatedReports = data.generatedReports || [];
-      if (run.interactionId) {
-        setLastInteractionId(run.interactionId);
-      }
-      onAgentResponse(data.db, run, newApprovals);
-
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `AI-${Date.now()}`,
-          role: "assistant",
-          content: run.finalReply,
-          timestamp: run.createdAt,
-          run,
-          triggeredApprovals: newApprovals,
-          generatedReports,
-        },
-      ]);
+      onAgentResponse(data.db, data.run, data.newApprovals || []);
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `ERR-${Date.now()}`,
-          role: "assistant",
-          content: `Terjadi kendala saat menghubungi agen: ${
-            err instanceof Error ? err.message : "Silakan coba lagi."
-          }`,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      setErrorTurn({
+        id: `ERR-${Date.now()}`,
+        role: "assistant",
+        content: `Terjadi kendala saat menghubungi agen: ${
+          err instanceof Error ? err.message : "Silakan coba lagi."
+        }`,
+        timestamp: new Date().toISOString(),
+      });
     } finally {
+      setOptimisticUserPrompt(null);
       setIsSending(false);
     }
   };
 
-  const resetChat = () => {
-    setLastInteractionId(undefined);
-    setMessages([
-      {
-        id: `welcome-${Date.now()}`,
-        role: "assistant",
-        timestamp: new Date().toISOString(),
-        content:
-          "Sesi percakapan baru dimulai. Silakan tanyakan jumlah order, kondisi kas, stok gudang, atau minta saya membuatkan dokumen laporan PDF & CSV.",
-      },
-    ]);
+  const handleStartFreshThread = () => {
+    setFreshThreadSinceMs(Date.now());
+    setErrorTurn(null);
+    setShowHistoryDrawer(false);
+  };
+
+  const handleJumpToHistoryRun = (run: AgentRunRecord) => {
+    setFreshThreadSinceMs(0);
+    setShowHistoryDrawer(false);
+    onSelectRun(run);
+    setTimeout(() => {
+      document
+        .getElementById(`chat-run-${run.id}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
   };
 
   return (
@@ -341,44 +424,66 @@ export function FloatingAgentChat({
           </span>
           <MessageSquare className="h-4 w-4" />
           <span>Tanya KasStok AI</span>
-          {pendingApprovalsCount > 0 && (
+          {pendingApprovalsCount > 0 ? (
             <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-950 tabular-nums">
               {pendingApprovalsCount}
             </span>
-          )}
+          ) : agentRuns.length > 0 ? (
+            <span className="rounded-full bg-blue-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+              {agentRuns.length}
+            </span>
+          ) : null}
         </button>
       )}
 
       {/* Floating Chat Popup Window */}
       {isOpen && (
-        <div className="fixed inset-x-2.5 bottom-2.5 z-50 flex h-[80vh] max-h-[630px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl shadow-slate-900/25 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:h-[610px] sm:w-[440px]">
+        <div className="fixed inset-x-2.5 bottom-2.5 z-50 flex h-[82vh] max-h-[640px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl shadow-slate-900/25 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:h-[620px] sm:w-[445px]">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-3.5 text-white">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600 shadow-xs">
+          <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-3 text-white">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-blue-600 shadow-xs">
                 <Bot className="h-4 w-4 text-white" />
               </div>
-              <div>
-                <div className="flex items-center gap-2 text-xs font-bold">
-                  <span>KasStok AI</span>
-                  <span className="rounded-md bg-blue-500/25 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-blue-200">
-                    {geminiConfigured ? geminiModel : "Mode Lokal"}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold">
+                  <span className="truncate">KasStok AI</span>
+                  <span className="shrink-0 rounded-md bg-blue-500/25 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-blue-200">
+                    {geminiConfigured ? geminiModel : "Lokal"}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[10.5px] text-slate-300">
-                  12 Tools Database, Order, Laporan PDF &amp; HITL
+                <p className="mt-0.5 truncate text-[10px] text-slate-300">
+                  Sinkron Menu Utama &bull; 12 Tools &amp; Laporan PDF
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={resetChat}
-                title="Mulai percakapan baru"
+                onClick={() => setShowHistoryDrawer((v) => !v)}
+                title="Lihat riwayat seluruh sesi Agen AI"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10.5px] font-bold transition ${
+                  showHistoryDrawer
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>Riwayat</span>
+                {agentRuns.length > 0 && (
+                  <span className="rounded bg-white/15 px-1 font-mono text-[9.5px] tabular-nums">
+                    {agentRuns.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleStartFreshThread}
+                title="Tampilan chat baru (riwayat tetap tersimpan)"
                 className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
@@ -391,210 +496,326 @@ export function FloatingAgentChat({
             </div>
           </div>
 
-          {/* Messages Body */}
-          <div className="flex-1 space-y-4 overflow-y-auto bg-slate-100/80 p-4">
-            {messages.map((msg) => {
-              const toolCalls =
-                msg.run?.steps.filter((s) => s.type === "TOOL_CALL") ?? [];
-              const traceOpen = Boolean(expandedTraces[msg.id]);
-              const timeStr = new Date(msg.timestamp).toLocaleTimeString(
-                "id-ID",
-                { hour: "2-digit", minute: "2-digit" }
-              );
+          {/* Sync Status Strip */}
+          {agentRuns.length > 0 && !showHistoryDrawer && (
+            <div className="flex items-center justify-between border-b border-slate-200 bg-blue-50/70 px-3.5 py-1.5 text-[10.5px] text-blue-900">
+              <span className="font-medium">
+                Tersinkron otomatis dengan{" "}
+                <strong>{agentRuns.length} sesi</strong> di Agen AI Utama
+              </span>
+              {freshThreadSinceMs > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFreshThreadSinceMs(0)}
+                  className="font-bold text-blue-700 hover:underline"
+                >
+                  Tampilkan Semua
+                </button>
+              )}
+            </div>
+          )}
 
-              if (msg.role === "user") {
-                return (
-                  <div key={msg.id} className="flex flex-col items-end">
-                    <div className="mb-1 px-1 text-[10px] font-medium text-slate-400">
-                      Anda &bull; {timeStr}
-                    </div>
-                    <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-blue-600 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-white shadow-xs">
-                      <p className="whitespace-pre-wrap">{msg.content}</p>
-                    </div>
-                  </div>
+          {/* History Drawer View OR Live Synced Conversation */}
+          {showHistoryDrawer ? (
+            <div className="flex-1 overflow-y-auto bg-slate-100/80 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Riwayat Sesi Agen AI ({agentRuns.length})
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartFreshThread}
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[10.5px] font-bold text-white hover:bg-blue-700"
+                >
+                  <Plus className="h-3 w-3" />
+                  Chat Baru
+                </button>
+              </div>
+
+              {agentRuns.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-8 text-center text-xs text-slate-500">
+                  Belum ada riwayat sesi. Kirim pertanyaan atau jalankan perintah di menu utama untuk mulai merekam.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {agentRuns.map((run, idx) => {
+                    const toolCount = run.steps.filter(
+                      (s) => s.type === "TOOL_CALL"
+                    ).length;
+                    const repCount = run.generatedReportIds?.length ?? 0;
+                    const aprCount = run.triggeredApprovalIds?.length ?? 0;
+                    const isSelected = activeRunId === run.id;
+
+                    return (
+                      <button
+                        key={run.id}
+                        type="button"
+                        onClick={() => handleJumpToHistoryRun(run)}
+                        className={`w-full rounded-xl border p-3 text-left transition ${
+                          isSelected
+                            ? "border-blue-500 bg-blue-50/70 shadow-2xs"
+                            : "border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span className="font-mono font-bold text-blue-700">
+                            Sesi #{agentRuns.length - idx}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono text-slate-400">
+                            <Clock className="h-3 w-3" />
+                            {new Date(run.createdAt).toLocaleTimeString(
+                              "id-ID",
+                              { hour: "2-digit", minute: "2-digit" }
+                            )}
+                          </span>
+                        </div>
+                        <div className="mt-1 line-clamp-2 text-xs font-semibold text-slate-900">
+                          {summarizePromptForChat(run.userPrompt)}
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-600">
+                            {toolCount} tool
+                          </span>
+                          {repCount > 0 && (
+                            <span className="rounded bg-blue-100 px-1.5 py-0.5 font-bold text-blue-700">
+                              {repCount} Dokumen PDF/CSV
+                            </span>
+                          )}
+                          {aprCount > 0 && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">
+                              {aprCount} HITL
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 space-y-4 overflow-y-auto bg-slate-100/80 p-4">
+              {syncedMessages.map((msg) => {
+                const toolCalls =
+                  msg.run?.steps.filter((s) => s.type === "TOOL_CALL") ?? [];
+                const traceOpen = Boolean(expandedTraces[msg.id]);
+                const timeStr = new Date(msg.timestamp).toLocaleTimeString(
+                  "id-ID",
+                  { hour: "2-digit", minute: "2-digit" }
                 );
-              }
 
-              return (
-                <div key={msg.id} className="flex flex-col items-start">
-                  <div className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[10.5px] font-semibold text-slate-500">
-                    <span className="flex h-4 w-4 items-center justify-center rounded-md bg-blue-100 text-blue-700">
-                      <Bot className="h-2.5 w-2.5" />
-                    </span>
-                    <span>KasStok AI</span>
-                    <span className="font-normal text-slate-400">
-                      &bull; {timeStr}
-                    </span>
-                  </div>
-
-                  <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                    <ChatMarkdownBody content={msg.content} />
-
-                    {/* Embedded Downloadable Report Documents (PDF & CSV) */}
-                    {msg.generatedReports && msg.generatedReports.length > 0 && (
-                      <div className="mt-3 space-y-2 border-t border-slate-100 pt-2.5">
-                        {msg.generatedReports.map((rep) => (
-                          <div
-                            key={rep.id}
-                            className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5"
-                          >
-                            <div className="flex items-start gap-2">
-                              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
-                                <FileText className="h-3.5 w-3.5" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="text-[11.5px] font-bold leading-snug text-slate-900">
-                                  {rep.title}
-                                </div>
-                                <div className="mt-0.5 text-[10.5px] text-slate-600">
-                                  {rep.rows.length} baris &bull; Siap cetak PDF
-                                  &amp; CSV
-                                </div>
-                              </div>
-                            </div>
-                            <div className="mt-2 grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openPrintableBusinessReport(rep, store)
-                                }
-                                className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-blue-700"
-                              >
-                                <Printer className="h-3 w-3" />
-                                Cetak PDF
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => downloadBusinessReportCsv(rep)}
-                                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
-                              >
-                                <Download className="h-3 w-3" />
-                                Unduh CSV
-                              </button>
-                            </div>
-                          </div>
-                        ))}
+                if (msg.role === "user") {
+                  return (
+                    <div
+                      key={msg.id}
+                      id={msg.run ? `chat-run-${msg.run.id}` : undefined}
+                      className="flex flex-col items-end"
+                    >
+                      <div className="mb-1 px-1 text-[10px] font-medium text-slate-400">
+                        Anda &bull; {timeStr}
                       </div>
-                    )}
+                      <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-blue-600 px-3.5 py-2.5 text-[12.5px] leading-relaxed text-white shadow-xs">
+                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                      </div>
+                    </div>
+                  );
+                }
 
-                    {/* Collapsible Tool Calling Execution Badge */}
-                    {toolCalls.length > 0 && (
-                      <div className="mt-3 border-t border-slate-100 pt-2.5">
+                return (
+                  <div key={msg.id} className="flex flex-col items-start">
+                    <div className="mb-1.5 flex w-full items-center justify-between gap-2 px-0.5 text-[10.5px] font-semibold text-slate-500">
+                      <div className="flex items-center gap-1.5">
+                        <span className="flex h-4 w-4 items-center justify-center rounded-md bg-blue-100 text-blue-700">
+                          <Bot className="h-2.5 w-2.5" />
+                        </span>
+                        <span>KasStok AI</span>
+                        <span className="font-normal text-slate-400">
+                          &bull; {timeStr}
+                        </span>
+                      </div>
+                      {msg.run && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setExpandedTraces((prev) => ({
-                              ...prev,
-                              [msg.id]: !prev[msg.id],
-                            }))
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100"
+                          onClick={() => onSelectRun(msg.run!)}
+                          className="text-[10px] font-semibold text-blue-600 hover:underline"
                         >
-                          <Wrench className="h-3 w-3" />
-                          <span>
-                            {toolCalls.length} Tool Database Dieksekusi
-                          </span>
-                          {traceOpen ? (
-                            <ChevronDown className="h-3 w-3" />
-                          ) : (
-                            <ChevronRight className="h-3 w-3" />
-                          )}
+                          Lihat di Trace Utama
                         </button>
+                      )}
+                    </div>
 
-                        {traceOpen && (
-                          <div className="mt-2 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[10.5px] text-slate-600">
-                            {toolCalls.map((tc) => (
+                    <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+                      <ChatMarkdownBody content={msg.content} />
+
+                      {/* Embedded Downloadable Report Documents (PDF & CSV) */}
+                      {msg.generatedReports &&
+                        msg.generatedReports.length > 0 && (
+                          <div className="mt-3 space-y-2 border-t border-slate-100 pt-2.5">
+                            {msg.generatedReports.map((rep) => (
                               <div
-                                key={tc.id}
-                                className="flex items-center justify-between gap-2"
+                                key={rep.id}
+                                className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5"
                               >
-                                <span className="truncate font-semibold text-slate-800">
-                                  {tc.toolName}()
-                                </span>
-                                <span
-                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
-                                    tc.toolCategory === "CRITICAL_WRITE"
-                                      ? "bg-amber-100 text-amber-800"
-                                      : "bg-blue-100 text-blue-800"
-                                  }`}
-                                >
-                                  {tc.toolCategory === "CRITICAL_WRITE"
-                                    ? "HITL"
-                                    : "DB"}
-                                </span>
+                                <div className="flex items-start gap-2">
+                                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                                    <FileText className="h-3.5 w-3.5" />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-[11.5px] font-bold leading-snug text-slate-900">
+                                      {rep.title}
+                                    </div>
+                                    <div className="mt-0.5 text-[10.5px] text-slate-600">
+                                      {rep.rows.length} baris &bull; Siap cetak
+                                      PDF &amp; CSV
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openPrintableBusinessReport(rep, store)
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-blue-700"
+                                  >
+                                    <Printer className="h-3 w-3" />
+                                    Cetak PDF
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadBusinessReportCsv(rep)
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                                  >
+                                    <Download className="h-3 w-3" />
+                                    Unduh CSV
+                                  </button>
+                                </div>
                               </div>
                             ))}
                           </div>
                         )}
-                      </div>
-                    )}
 
-                    {/* Embedded HITL Approval Jump Card */}
-                    {msg.triggeredApprovals &&
-                      msg.triggeredApprovals.length > 0 && (
-                        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/90 p-3">
-                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
-                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                            <span>
-                              {msg.triggeredApprovals.length} Aksi Menunggu
-                              Otorisasi (HITL)
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11.5px] leading-snug text-amber-900/90">
-                            {msg.triggeredApprovals[0].title}
-                          </p>
+                      {/* Collapsible Tool Calling Execution Badge */}
+                      {toolCalls.length > 0 && (
+                        <div className="mt-3 border-t border-slate-100 pt-2.5">
                           <button
                             type="button"
-                            onClick={() => {
-                              onJumpToApprovals();
-                              setIsOpen(false);
-                            }}
-                            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-[11.5px] font-bold text-white transition hover:bg-amber-700"
+                            onClick={() =>
+                              setExpandedTraces((prev) => ({
+                                ...prev,
+                                [msg.id]: !prev[msg.id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100"
                           >
-                            <span>Tinjau &amp; Setujui di Gerbang HITL</span>
-                            <ArrowUpRight className="h-3.5 w-3.5" />
+                            <Wrench className="h-3 w-3" />
+                            <span>
+                              {toolCalls.length} Tool Database Dieksekusi
+                            </span>
+                            {traceOpen ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
                           </button>
+
+                          {traceOpen && (
+                            <div className="mt-2 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[10.5px] text-slate-600">
+                              {toolCalls.map((tc) => (
+                                <div
+                                  key={tc.id}
+                                  className="flex items-center justify-between gap-2"
+                                >
+                                  <span className="truncate font-semibold text-slate-800">
+                                    {tc.toolName}()
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                      tc.toolCategory === "CRITICAL_WRITE"
+                                        ? "bg-amber-100 text-amber-800"
+                                        : "bg-blue-100 text-blue-800"
+                                    }`}
+                                  >
+                                    {tc.toolCategory === "CRITICAL_WRITE"
+                                      ? "HITL"
+                                      : "DB"}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
+
+                      {/* Embedded HITL Approval Jump Card */}
+                      {msg.triggeredApprovals &&
+                        msg.triggeredApprovals.length > 0 && (
+                          <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/90 p-3">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900">
+                              <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                              <span>
+                                {msg.triggeredApprovals.length} Aksi Menunggu
+                                Otorisasi (HITL)
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11.5px] leading-snug text-amber-900/90">
+                              {msg.triggeredApprovals[0].title}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onJumpToApprovals();
+                                setIsOpen(false);
+                              }}
+                              className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-[11.5px] font-bold text-white transition hover:bg-amber-700"
+                            >
+                              <span>Tinjau &amp; Setujui di Gerbang HITL</span>
+                              <ArrowUpRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {isSending && (
+                <div className="flex flex-col items-start">
+                  <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
+                    <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                    <span>Agen sedang memanggil database &amp; tools...</span>
                   </div>
                 </div>
-              );
-            })}
+              )}
 
-            {isSending && (
-              <div className="flex flex-col items-start">
-                <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
-                  <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
-                  <span>Agen sedang memanggil database &amp; tools...</span>
+              {/* Quick Starter Chips (shown when thread is fresh/short) */}
+              {syncedMessages.length <= 2 && !isSending && (
+                <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
+                  <div className="mb-2 flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">
+                    <Sparkles className="h-3 w-3 text-blue-500" />
+                    <span>Coba Tanya atau Perintahkan</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {STARTER_CHIPS.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => sendMessage(chip)}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
+                      >
+                        <span>{chip}</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Quick Starter Chips */}
-            {messages.length <= 2 && !isSending && (
-              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
-                <div className="mb-2 flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">
-                  <Sparkles className="h-3 w-3 text-blue-500" />
-                  <span>Coba Tanya atau Perintahkan</span>
-                </div>
-                <div className="grid grid-cols-1 gap-1.5">
-                  {STARTER_CHIPS.map((chip) => (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() => sendMessage(chip)}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
-                    >
-                      <span>{chip}</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div ref={scrollEndRef} />
-          </div>
+              <div ref={scrollEndRef} />
+            </div>
+          )}
 
           {/* Input Composer */}
           <form
@@ -615,7 +836,7 @@ export function FloatingAgentChat({
                     sendMessage();
                   }
                 }}
-                placeholder="Tanya order, stok, PO, atau minta dokumen laporan..."
+                placeholder="Tanya order, stok, PO, atau lanjutkan analisis..."
                 className="max-h-24 flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
               />
               <button

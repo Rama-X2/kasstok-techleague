@@ -717,12 +717,12 @@ export function ApprovalGateCard({
             className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
           />
 
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="flex flex-col gap-2">
             <button
               type="button"
               disabled={isSubmitting || exceedsTotalCash}
               onClick={() => handleDecision("APPROVE", false)}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50 sm:flex-1"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
             >
               {approval.payload.kind === "CREATE_AND_SEND_PO" ? (
                 <>
@@ -742,14 +742,14 @@ export function ApprovalGateCard({
               )}
             </button>
 
-            <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
+            <div className="grid grid-cols-2 gap-2">
               {approval.payload.kind !== "SEND_LOW_STOCK_EMAIL" && (
                 <button
                   type="button"
                   disabled={isSubmitting}
                   onClick={() => handleDecision("REJECT", true)}
                   title="Tolak draf ini dan minta agen menyusun ulang rencana alternatif"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-amber-600" />
                   Revisi Ulang
@@ -760,7 +760,7 @@ export function ApprovalGateCard({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleDecision("REJECT", false)}
-                className={`inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 ${
+                className={`inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-50 disabled:opacity-50 ${
                   approval.payload.kind === "SEND_LOW_STOCK_EMAIL"
                     ? "col-span-2"
                     : ""
