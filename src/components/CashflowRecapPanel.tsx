@@ -173,12 +173,14 @@ export function CashflowRecapPanel({
       {/* Row 1: Cashflow Financial Summary & Visual Comparison Bar */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:col-span-7">
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+          <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
               <span>Kas Masuk</span>
-              <ArrowDownLeft className="h-4 w-4 text-blue-600" />
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+              </span>
             </div>
-            <div className="mt-1.5 text-base font-extrabold tracking-tight text-blue-700 tabular-nums sm:text-xl">
+            <div className="mt-2 text-base font-extrabold tracking-tight text-blue-700 tabular-nums sm:text-xl">
               +{formatRp(totalInRp)}
             </div>
             <div className="mt-1 text-[10.5px] text-slate-500 sm:text-[11px]">
@@ -186,12 +188,14 @@ export function CashflowRecapPanel({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-4">
+          <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
               <span>Kas Keluar</span>
-              <ArrowUpRight className="h-4 w-4 text-rose-500" />
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </span>
             </div>
-            <div className="mt-1.5 text-base font-extrabold tracking-tight text-rose-600 tabular-nums sm:text-xl">
+            <div className="mt-2 text-base font-extrabold tracking-tight text-rose-600 tabular-nums sm:text-xl">
               -{formatRp(totalOutRp)}
             </div>
             <div className="mt-1 text-[10.5px] text-slate-500 sm:text-[11px]">
@@ -199,12 +203,12 @@ export function CashflowRecapPanel({
             </div>
           </div>
 
-          <div className="col-span-2 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:col-span-1 sm:p-4">
+          <div className="col-span-2 rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:col-span-1 sm:p-4">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
               Arus Kas Bersih
             </div>
             <div
-              className={`mt-1.5 text-base font-extrabold tracking-tight tabular-nums sm:text-xl ${
+              className={`mt-2 text-base font-extrabold tracking-tight tabular-nums sm:text-xl ${
                 netFlowRp >= 0 ? "text-slate-900" : "text-rose-600"
               }`}
             >
@@ -218,7 +222,7 @@ export function CashflowRecapPanel({
         </div>
 
         {/* Visual Bar Comparison */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] lg:col-span-5">
+        <div className="rounded-2xl border border-slate-300/75 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.06)] lg:col-span-5">
           <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
             <span>Perbandingan Arus Kas</span>
             <span className="font-bold text-slate-800 tabular-nums">
@@ -271,14 +275,16 @@ export function CashflowRecapPanel({
       </div>
 
       {/* Row 2: Daily CSV Upload & Profit Calculator */}
-      <div className="rounded-xl border border-stone-200 bg-white p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-100 pb-4">
+      <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
           <div>
-            <h2 className="text-sm font-bold text-zinc-900">
+            <h2 className="text-sm font-bold text-slate-900">
               Unggah &amp; Kalkulasi Rekap Penjualan / Kas Harian (CSV)
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500">
-              Unggah rekap harian dari marketplace tiap malam untuk langsung menghitung Omzet, HPP, Laba Kotor, Biaya Operasional, dan membukukannya ke Kas + Stok Gudang.
+            <p className="mt-0.5 text-xs text-slate-500">
+              Unggah rekap harian dari marketplace untuk menghitung Omzet, HPP,
+              Laba Kotor, Biaya Operasional, dan membukukannya ke Kas + Stok +
+              Order.
             </p>
           </div>
 
@@ -293,7 +299,7 @@ export function CashflowRecapPanel({
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#172554]"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
             >
               <Upload className="h-3.5 w-3.5" />
               Unggah File CSV
@@ -305,7 +311,7 @@ export function CashflowRecapPanel({
                 setCsvLabel("Contoh Rekap Harian");
                 handleCalculatePreview(TEMPLATE_DAILY_CSV);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Muat Contoh CSV
@@ -313,7 +319,7 @@ export function CashflowRecapPanel({
             <button
               type="button"
               onClick={downloadTemplateCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
               Unduh Template CSV
@@ -321,34 +327,35 @@ export function CashflowRecapPanel({
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="grid grid-cols-1 gap-5 p-4 sm:p-5 lg:grid-cols-12">
           {/* Left: Editable CSV Editor */}
           <div className="lg:col-span-5">
-            <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Data CSV Harian ({csvLabel})
             </label>
             <textarea
               rows={7}
               value={csvText}
               onChange={(e) => setCsvText(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-stone-300 bg-stone-50/60 p-3 font-mono text-[11px] leading-relaxed text-zinc-800 focus:border-[#1E3A8A] focus:bg-white focus:outline-none"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none"
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-zinc-400">
-                Format: <code>sku,qty,kanal</code> atau <code>EXPENSE,nominal,ket</code>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Format: <code>sku,qty,kanal</code> atau{" "}
+                <code>EXPENSE,nominal,ket</code>
               </span>
               <button
                 type="button"
                 disabled={isCalculating}
                 onClick={() => handleCalculatePreview()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181B] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#1E3A8A] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
               >
                 <Calculator className="h-3.5 w-3.5" />
                 {isCalculating ? "Menghitung..." : "Hitung Kalkulasi"}
               </button>
             </div>
             {localError && (
-              <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              <div className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
                 {localError}
               </div>
             )}
@@ -357,67 +364,70 @@ export function CashflowRecapPanel({
           {/* Right: Live P&L Calculation Preview */}
           <div className="lg:col-span-7">
             {!preview ? (
-              <div className="flex h-full min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-stone-300 bg-stone-50/60 p-6 text-center">
-                <Calculator className="mb-2 h-6 w-6 text-zinc-400" />
-                <div className="text-xs font-bold text-zinc-700">
-                  Klik &ldquo;Hitung Kalkulasi&rdquo; atau &ldquo;Unggah File CSV&rdquo;
+              <div className="flex h-full min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
+                <Calculator className="mb-2 h-6 w-6 text-slate-400" />
+                <div className="text-xs font-bold text-slate-700">
+                  Klik &ldquo;Hitung Kalkulasi&rdquo; atau &ldquo;Unggah File
+                  CSV&rdquo;
                 </div>
-                <p className="mt-1 max-w-sm text-[11px] text-zinc-500">
-                  Sistem akan otomatis menghitung Omzet Kotor, HPP Modal, Laba Kotor (%), Biaya Operasional, serta mengecek produk yang stoknya jatuh di bawah batas minimal.
+                <p className="mt-1 max-w-sm text-[11px] text-slate-500">
+                  Sistem akan otomatis menghitung Omzet Kotor, HPP Modal, Laba
+                  Kotor (%), Biaya Operasional, serta mengecek produk yang
+                  stoknya jatuh di bawah batas minimal.
                 </p>
               </div>
             ) : (
-              <div className="space-y-3.5 rounded-xl border border-blue-200/80 bg-blue-50/30 p-4">
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
-                  <div className="rounded-lg border border-stone-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-zinc-400">
+              <div className="space-y-3.5 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
+                <div className="grid grid-cols-2 gap-2.5 tabular-nums sm:grid-cols-4">
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">
                       Omzet Harian
                     </div>
-                    <div className="mt-0.5 font-mono text-sm font-extrabold text-[#1E3A8A]">
+                    <div className="mt-0.5 text-sm font-extrabold text-blue-700">
                       {formatRp(preview.grossRevenueRp)}
                     </div>
-                    <div className="text-[10px] text-zinc-500">
+                    <div className="text-[10px] text-slate-500">
                       {preview.totalUnitsSold} unit terjual
                     </div>
                   </div>
-                  <div className="rounded-lg border border-stone-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-zinc-400">
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">
                       Total HPP Modal
                     </div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-zinc-800">
+                    <div className="mt-0.5 text-sm font-bold text-slate-800">
                       {formatRp(preview.totalCogsRp)}
                     </div>
-                    <div className="text-[10px] text-zinc-500">
+                    <div className="text-[10px] text-slate-500">
                       {preview.salesRows.length} SKU cocok
                     </div>
                   </div>
-                  <div className="rounded-lg border border-stone-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-zinc-400">
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">
                       Laba Kotor
                     </div>
-                    <div className="mt-0.5 font-mono text-sm font-extrabold text-zinc-900">
+                    <div className="mt-0.5 text-sm font-extrabold text-slate-900">
                       {formatRp(preview.grossProfitRp)}
                     </div>
-                    <div className="text-[10px] font-semibold text-blue-900">
+                    <div className="text-[10px] font-semibold text-blue-700">
                       Margin {preview.grossMarginPercent}%
                     </div>
                   </div>
-                  <div className="rounded-lg border border-stone-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-zinc-400">
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">
                       Biaya Ops
                     </div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-amber-800">
+                    <div className="mt-0.5 text-sm font-bold text-amber-800">
                       -{formatRp(preview.totalExpensesRp)}
                     </div>
-                    <div className="text-[10px] text-zinc-500">
+                    <div className="text-[10px] text-slate-500">
                       Net: {formatRp(preview.netCashflowRp)}
                     </div>
                   </div>
                 </div>
 
-                <div className="max-h-40 overflow-auto rounded-lg border border-stone-200 bg-white">
+                <div className="max-h-40 overflow-auto rounded-xl border border-slate-200 bg-white">
                   <table className="w-full text-left text-[11px] tabular-nums">
-                    <thead className="border-b border-stone-200 bg-stone-50 text-[10px] font-bold uppercase text-zinc-500">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
                       <tr>
                         <th className="px-2.5 py-1.5">SKU / Produk</th>
                         <th className="px-2.5 py-1.5 text-center">Terjual</th>
@@ -425,25 +435,25 @@ export function CashflowRecapPanel({
                         <th className="px-2.5 py-1.5 text-right">Laba</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-100">
+                    <tbody className="divide-y divide-slate-100">
                       {preview.salesRows.map((r, i) => (
                         <tr key={`${r.sku}-${i}`}>
-                          <td className="px-2.5 py-1.5 font-medium text-zinc-900">
+                          <td className="px-2.5 py-1.5 font-medium text-slate-900">
                             {r.productName}{" "}
-                            <span className="font-mono text-[10px] text-zinc-400">
+                            <span className="font-mono text-[10px] text-slate-400">
                               ({r.channel})
                             </span>
                           </td>
-                          <td className="px-2.5 py-1.5 text-center font-mono font-bold">
+                          <td className="px-2.5 py-1.5 text-center font-bold">
                             -{r.qtySold}
                           </td>
-                          <td className="px-2.5 py-1.5 text-center font-mono">
+                          <td className="px-2.5 py-1.5 text-center">
                             {r.stockBefore} &rarr;{" "}
                             <strong
                               className={
                                 r.becomesUrgent
                                   ? "text-rose-700"
-                                  : "text-zinc-900"
+                                  : "text-slate-900"
                               }
                             >
                               {r.projectedStockAfter}
@@ -454,7 +464,7 @@ export function CashflowRecapPanel({
                               </span>
                             )}
                           </td>
-                          <td className="px-2.5 py-1.5 text-right font-mono font-bold text-[#1E3A8A]">
+                          <td className="px-2.5 py-1.5 text-right font-bold text-blue-700">
                             +{formatRp(r.profitRp)}
                           </td>
                         </tr>
@@ -468,7 +478,7 @@ export function CashflowRecapPanel({
                     type="button"
                     disabled={isBooking}
                     onClick={handleBookRecap}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#1E3A8A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#172554] disabled:opacity-50"
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     {isBooking
@@ -478,9 +488,9 @@ export function CashflowRecapPanel({
                   <button
                     type="button"
                     onClick={() => onSendCsvToAgent(csvText)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs font-bold text-zinc-800 hover:bg-stone-50"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
                   >
-                    <Send className="h-3.5 w-3.5 text-[#1E3A8A]" />
+                    <Send className="h-3.5 w-3.5 text-blue-600" />
                     Analisis di Agen AI
                   </button>
                 </div>
@@ -491,8 +501,8 @@ export function CashflowRecapPanel({
       </div>
 
       {/* Row 3: Complete Cashflow Ledger Table */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+      <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -514,7 +524,7 @@ export function CashflowRecapPanel({
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   ledgerFilter === key
                     ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
                 }`}
               >
                 {label}
@@ -530,13 +540,13 @@ export function CashflowRecapPanel({
                 value={txSearch}
                 onChange={(e) => setTxSearch(e.target.value)}
                 placeholder="Cari transaksi..."
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-2.5 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-slate-300 bg-white py-1.5 pr-2.5 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
               />
             </div>
             <button
               type="button"
               onClick={onOpenAddCash}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
             >
               <Plus className="h-3.5 w-3.5" />
               Catat Kas Manual
@@ -544,7 +554,7 @@ export function CashflowRecapPanel({
             <button
               type="button"
               onClick={onExportCashCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
               Ekspor CSV Buku Kas
@@ -552,101 +562,103 @@ export function CashflowRecapPanel({
           </div>
         </div>
 
-        {/* Mobile Ledger Cards */}
-        <div className="mt-4 space-y-2.5 md:hidden">
-          {filteredTx.map((tx) => (
-            <div
-              key={tx.id}
-              className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900">
-                    {tx.category}
-                  </div>
-                  <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
-                    {tx.description}
-                  </div>
-                </div>
-                <div
-                  className={`shrink-0 text-xs font-extrabold tabular-nums ${
-                    tx.type === "IN" ? "text-blue-700" : "text-rose-600"
-                  }`}
-                >
-                  {tx.type === "IN" ? "+" : "-"}
-                  {formatRp(tx.amountRp)}
-                </div>
-              </div>
-              <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
-                <span className="font-mono">
-                  {new Date(tx.timestamp).toLocaleString("id-ID")}
-                </span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono font-bold ${
-                    tx.type === "IN"
-                      ? "bg-blue-50 text-blue-700"
-                      : "bg-amber-50 text-amber-800"
-                  }`}
-                >
-                  {tx.type === "IN" ? "MASUK" : "KELUAR"}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Desktop Ledger Table */}
-        <div className="mt-4 hidden overflow-x-auto md:block">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-stone-200 bg-stone-50 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-              <tr>
-                <th className="px-3 py-2.5">Waktu</th>
-                <th className="px-3 py-2.5">Kategori &amp; Keterangan</th>
-                <th className="px-3 py-2.5">Referensi</th>
-                <th className="px-3 py-2.5 text-center">Jenis</th>
-                <th className="px-3 py-2.5 text-right">Nominal</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100 tabular-nums">
-              {filteredTx.map((tx) => (
-                <tr key={tx.id} className="hover:bg-stone-50/70">
-                  <td className="px-3 py-3 font-mono text-[11px] text-zinc-500">
-                    {new Date(tx.timestamp).toLocaleString("id-ID")}
-                  </td>
-                  <td className="px-3 py-3">
-                    <div className="font-semibold text-zinc-900">
+        <div className="p-4 sm:p-5">
+          {/* Mobile Ledger Cards */}
+          <div className="space-y-2.5 md:hidden">
+            {filteredTx.map((tx) => (
+              <div
+                key={tx.id}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900">
                       {tx.category}
                     </div>
-                    <div className="text-[11px] text-zinc-500">
+                    <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
                       {tx.description}
                     </div>
-                  </td>
-                  <td className="px-3 py-3 font-mono text-[11px] text-zinc-500">
-                    {tx.referenceId || tx.id}
-                  </td>
-                  <td className="px-3 py-3 text-center">
-                    <span
-                      className={`rounded border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                        tx.type === "IN"
-                          ? "border-blue-200 bg-blue-50 text-blue-900"
-                          : "border-amber-200 bg-amber-50 text-amber-900"
-                      }`}
-                    >
-                      {tx.type === "IN" ? "MASUK" : "KELUAR"}
-                    </span>
-                  </td>
-                  <td
-                    className={`px-3 py-3 text-right font-bold tabular-nums ${
+                  </div>
+                  <div
+                    className={`shrink-0 text-xs font-extrabold tabular-nums ${
                       tx.type === "IN" ? "text-blue-700" : "text-rose-600"
                     }`}
                   >
                     {tx.type === "IN" ? "+" : "-"}
                     {formatRp(tx.amountRp)}
-                  </td>
+                  </div>
+                </div>
+                <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+                  <span className="font-mono">
+                    {new Date(tx.timestamp).toLocaleString("id-ID")}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono font-bold ${
+                      tx.type === "IN"
+                        ? "bg-blue-50 text-blue-700"
+                        : "bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {tx.type === "IN" ? "MASUK" : "KELUAR"}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Ledger Table */}
+          <div className="hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-3.5 py-2.5">Waktu</th>
+                  <th className="px-3.5 py-2.5">Kategori &amp; Keterangan</th>
+                  <th className="px-3.5 py-2.5">Referensi</th>
+                  <th className="px-3.5 py-2.5 text-center">Jenis</th>
+                  <th className="px-3.5 py-2.5 text-right">Nominal</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 tabular-nums">
+                {filteredTx.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-slate-50/80">
+                    <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
+                      {new Date(tx.timestamp).toLocaleString("id-ID")}
+                    </td>
+                    <td className="px-3.5 py-3">
+                      <div className="font-semibold text-slate-900">
+                        {tx.category}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {tx.description}
+                      </div>
+                    </td>
+                    <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
+                      {tx.referenceId || tx.id}
+                    </td>
+                    <td className="px-3.5 py-3 text-center">
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          tx.type === "IN"
+                            ? "border-blue-200 bg-blue-50 text-blue-700"
+                            : "border-amber-200 bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {tx.type === "IN" ? "MASUK" : "KELUAR"}
+                      </span>
+                    </td>
+                    <td
+                      className={`px-3.5 py-3 text-right font-bold tabular-nums ${
+                        tx.type === "IN" ? "text-blue-700" : "text-rose-600"
+                      }`}
+                    >
+                      {tx.type === "IN" ? "+" : "-"}
+                      {formatRp(tx.amountRp)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>

@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS suppliers (
   offers JSONB NOT NULL DEFAULT '[]'::jsonb
 );
 
+CREATE TABLE IF NOT EXISTS customer_orders (
+  id TEXT PRIMARY KEY,
+  order_number TEXT UNIQUE NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  customer_code TEXT NOT NULL,
+  customer_label TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  product_id TEXT NOT NULL REFERENCES products(id),
+  sku TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  quantity INT NOT NULL,
+  unit_price_rp BIGINT NOT NULL,
+  total_amount_rp BIGINT NOT NULL,
+  profit_rp BIGINT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('SELESAI', 'DIKIRIM', 'DIPROSES'))
+);
+
 CREATE TABLE IF NOT EXISTS cash_transactions (
   id TEXT PRIMARY KEY,
   timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),

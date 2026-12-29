@@ -6,8 +6,11 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
+  Download,
+  FileText,
   Loader2,
   MessageSquare,
+  Printer,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -15,7 +18,17 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { AgentRunRecord, KasStokDatabase, PendingApproval } from "@/types/kasstok";
+import {
+  AgentRunRecord,
+  GeneratedReport,
+  KasStokDatabase,
+  PendingApproval,
+  StoreProfile,
+} from "@/types/kasstok";
+import {
+  downloadBusinessReportCsv,
+  openPrintableBusinessReport,
+} from "@/lib/report-export";
 
 interface ChatMessage {
   id: string;
@@ -24,9 +37,11 @@ interface ChatMessage {
   timestamp: string;
   run?: AgentRunRecord;
   triggeredApprovals?: PendingApproval[];
+  generatedReports?: GeneratedReport[];
 }
 
 interface FloatingAgentChatProps {
+  store: StoreProfile;
   geminiConfigured: boolean;
   geminiModel: string;
   pendingApprovalsCount: number;
@@ -39,10 +54,10 @@ interface FloatingAgentChatProps {
 }
 
 const STARTER_CHIPS = [
-  "Cek saldo kas & stok yang kritis sekarang",
-  "Lihat riwayat mutasi Buku Kas terakhir",
+  "Berapa orang yang sudah melakukan order?",
+  "Buatkan dokumen laporan penjualan & stok",
   "Audit stok kritis & siapkan PO aman kas",
-  "Cek status PO & email Resend terakhir",
+  "Buatkan dokumen laporan pemesanan (PO)",
 ];
 
 function renderChatInline(text: string): React.ReactNode[] {
@@ -100,7 +115,7 @@ function ChatMarkdownBody({ content }: { content: string }) {
     blocks.push(
       <ul
         key={key}
-        className="my-2 space-y-1.5 rounded-xl border border-slate-100 bg-slate-50/60 px-3 py-2 text-[12.5px] leading-relaxed text-slate-700"
+        className="my-2 space-y-1.5 rounded-xl border border-slate-200/70 bg-slate-50/70 px-3 py-2 text-[12.5px] leading-relaxed text-slate-700"
       >
         {bulletBuffer.map((item, idx) => (
           <li key={idx} className="flex items-start gap-2">
@@ -153,7 +168,6 @@ function ChatMarkdownBody({ content }: { content: string }) {
       return;
     }
 
-    // Highlight short section lead-in lines ending with ":"
     if (line.length <= 72 && line.endsWith(":")) {
       blocks.push(
         <div
@@ -183,6 +197,7 @@ function ChatMarkdownBody({ content }: { content: string }) {
 }
 
 export function FloatingAgentChat({
+  store,
   geminiConfigured,
   geminiModel,
   pendingApprovalsCount,
@@ -204,7 +219,7 @@ export function FloatingAgentChat({
       role: "assistant",
       timestamp: new Date().toISOString(),
       content:
-        "Halo! Saya **KasStok AI**. Anda bisa menanyakan kondisi kas harian, stok gudang, mutasi transaksi, atau langsung memerintahkan pembuatan draf **Purchase Order**, **Diskon Dead-Stock**, dan **Email Resend**.\n\nSeluruh aksi penting tetap berhenti di Gerbang Persetujuan (HITL) sebelum dijalankan.",
+        "Halo! Saya **KasStok AI**. Anda bisa menanyakan jumlah pembeli/order, kondisi kas, stok gudang, atau meminta saya menyusun **Dokumen Laporan PDF & CSV** (penjualan, stok, pemesanan PO) serta draf pengadaan.\n\nSeluruh aksi penting tetap berhenti di Gerbang Persetujuan (HITL) sebelum dijalankan.",
     },
   ]);
 
@@ -244,6 +259,7 @@ export function FloatingAgentChat({
         error?: string;
         run?: AgentRunRecord;
         newApprovals?: PendingApproval[];
+        generatedReports?: GeneratedReport[];
         db?: KasStokDatabase;
       };
       try {
@@ -261,6 +277,7 @@ export function FloatingAgentChat({
 
       const run = data.run;
       const newApprovals = data.newApprovals || [];
+      const generatedReports = data.generatedReports || [];
       if (run.interactionId) {
         setLastInteractionId(run.interactionId);
       }
@@ -275,6 +292,7 @@ export function FloatingAgentChat({
           timestamp: run.createdAt,
           run,
           triggeredApprovals: newApprovals,
+          generatedReports,
         },
       ]);
     } catch (err) {
@@ -302,7 +320,7 @@ export function FloatingAgentChat({
         role: "assistant",
         timestamp: new Date().toISOString(),
         content:
-          "Sesi percakapan baru dimulai. Silakan tanyakan kondisi kas, stok gudang, riwayat PO, atau minta saya menyusun draf pengadaan barang.",
+          "Sesi percakapan baru dimulai. Silakan tanyakan jumlah order, kondisi kas, stok gudang, atau minta saya membuatkan dokumen laporan PDF & CSV.",
       },
     ]);
   };
@@ -315,7 +333,7 @@ export function FloatingAgentChat({
           type="button"
           onClick={() => setIsOpen(true)}
           aria-label="Buka Asisten KasStok AI"
-          className="fixed right-4 bottom-4 z-40 flex items-center gap-2.5 rounded-full bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/25 transition hover:bg-blue-700 active:scale-95 sm:right-6 sm:bottom-6"
+          className="fixed right-4 bottom-4 z-40 flex items-center gap-2.5 rounded-full bg-blue-600 px-4 py-3 text-xs font-bold text-white shadow-lg shadow-blue-900/25 ring-2 ring-white/80 transition hover:bg-blue-700 active:scale-95 sm:right-6 sm:bottom-6"
         >
           <span className="relative flex h-2.5 w-2.5">
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-300 opacity-75" />
@@ -333,7 +351,7 @@ export function FloatingAgentChat({
 
       {/* Floating Chat Popup Window */}
       {isOpen && (
-        <div className="fixed inset-x-2.5 bottom-2.5 z-50 flex h-[78vh] max-h-[620px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xl shadow-slate-900/20 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:h-[600px] sm:w-[430px]">
+        <div className="fixed inset-x-2.5 bottom-2.5 z-50 flex h-[80vh] max-h-[630px] flex-col overflow-hidden rounded-2xl border border-slate-300 bg-white shadow-2xl shadow-slate-900/25 sm:inset-x-auto sm:right-6 sm:bottom-6 sm:h-[610px] sm:w-[440px]">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-3.5 text-white">
             <div className="flex items-center gap-2.5">
@@ -348,7 +366,7 @@ export function FloatingAgentChat({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[10.5px] text-slate-300">
-                  10 Tools Database, Kas, Gudang &amp; HITL
+                  12 Tools Database, Order, Laporan PDF &amp; HITL
                 </p>
               </div>
             </div>
@@ -374,7 +392,7 @@ export function FloatingAgentChat({
           </div>
 
           {/* Messages Body */}
-          <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/90 p-4">
+          <div className="flex-1 space-y-4 overflow-y-auto bg-slate-100/80 p-4">
             {messages.map((msg) => {
               const toolCalls =
                 msg.run?.steps.filter((s) => s.type === "TOOL_CALL") ?? [];
@@ -409,8 +427,55 @@ export function FloatingAgentChat({
                     </span>
                   </div>
 
-                  <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200/90 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                  <div className="w-full rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
                     <ChatMarkdownBody content={msg.content} />
+
+                    {/* Embedded Downloadable Report Documents (PDF & CSV) */}
+                    {msg.generatedReports && msg.generatedReports.length > 0 && (
+                      <div className="mt-3 space-y-2 border-t border-slate-100 pt-2.5">
+                        {msg.generatedReports.map((rep) => (
+                          <div
+                            key={rep.id}
+                            className="rounded-xl border border-blue-200 bg-blue-50/70 p-2.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white">
+                                <FileText className="h-3.5 w-3.5" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[11.5px] font-bold leading-snug text-slate-900">
+                                  {rep.title}
+                                </div>
+                                <div className="mt-0.5 text-[10.5px] text-slate-600">
+                                  {rep.rows.length} baris &bull; Siap cetak PDF
+                                  &amp; CSV
+                                </div>
+                              </div>
+                            </div>
+                            <div className="mt-2 grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openPrintableBusinessReport(rep, store)
+                                }
+                                className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-blue-700"
+                              >
+                                <Printer className="h-3 w-3" />
+                                Cetak PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => downloadBusinessReportCsv(rep)}
+                                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                              >
+                                <Download className="h-3 w-3" />
+                                Unduh CSV
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Collapsible Tool Calling Execution Badge */}
                     {toolCalls.length > 0 && (
@@ -423,7 +488,7 @@ export function FloatingAgentChat({
                               [msg.id]: !prev[msg.id],
                             }))
                           }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50/80 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100/80"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100"
                         >
                           <Wrench className="h-3 w-3" />
                           <span>
@@ -498,7 +563,7 @@ export function FloatingAgentChat({
 
             {isSending && (
               <div className="flex flex-col items-start">
-                <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-2xs">
+                <div className="flex items-center gap-2.5 rounded-2xl rounded-tl-sm border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
                   <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
                   <span>Agen sedang memanggil database &amp; tools...</span>
                 </div>
@@ -507,7 +572,7 @@ export function FloatingAgentChat({
 
             {/* Quick Starter Chips */}
             {messages.length <= 2 && !isSending && (
-              <div className="rounded-xl border border-slate-200/80 bg-white p-3">
+              <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
                 <div className="mb-2 flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">
                   <Sparkles className="h-3 w-3 text-blue-500" />
                   <span>Coba Tanya atau Perintahkan</span>
@@ -518,7 +583,7 @@ export function FloatingAgentChat({
                       key={chip}
                       type="button"
                       onClick={() => sendMessage(chip)}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-left text-[11.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/70 hover:text-blue-800"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11.5px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
                     >
                       <span>{chip}</span>
                       <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -550,7 +615,7 @@ export function FloatingAgentChat({
                     sendMessage();
                   }
                 }}
-                placeholder="Tanya kas, stok, PO, atau perintah restock..."
+                placeholder="Tanya order, stok, PO, atau minta dokumen laporan..."
                 className="max-h-24 flex-1 resize-none rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
               />
               <button

@@ -221,6 +221,41 @@ export interface AgentExecutionStep {
   timestamp: string;
 }
 
+export interface CustomerOrder {
+  id: string;
+  orderNumber: string;
+  createdAt: string;
+  customerCode: string;
+  customerLabel: string;
+  channel: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+  unitPriceRp: number;
+  totalAmountRp: number;
+  profitRp: number;
+  status: "SELESAI" | "DIKIRIM" | "DIPROSES";
+}
+
+export type BusinessReportType =
+  | "SALES_ORDERS"
+  | "INVENTORY_STOCK"
+  | "PROCUREMENT_PO"
+  | "EXECUTIVE_SUMMARY";
+
+export interface GeneratedReport {
+  id: string;
+  createdAt: string;
+  reportType: BusinessReportType;
+  title: string;
+  subtitle: string;
+  summaryMetrics: Array<{ label: string; value: string; note?: string }>;
+  columns: string[];
+  rows: string[][];
+  recommendations: string[];
+}
+
 export interface AgentRunRecord {
   id: string;
   createdAt: string;
@@ -231,6 +266,7 @@ export interface AgentRunRecord {
   steps: AgentExecutionStep[];
   finalReply: string;
   triggeredApprovalIds: string[];
+  generatedReportIds?: string[];
 }
 
 export interface KasStokDatabase {
@@ -238,6 +274,8 @@ export interface KasStokDatabase {
   guardrails: GuardrailPolicy;
   products: Product[];
   suppliers: Supplier[];
+  customerOrders: CustomerOrder[];
+  generatedReports: GeneratedReport[];
   transactions: CashTransaction[];
   purchaseOrders: PurchaseOrder[];
   pendingApprovals: PendingApproval[];

@@ -1,0 +1,262 @@
+import { GeneratedReport, StoreProfile } from "@/types/kasstok";
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function downloadBusinessReportCsv(report: GeneratedReport): void {
+  const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const headerLines = [
+    [report.title],
+    [report.subtitle],
+    [`Dibuat: ${new Date(report.createdAt).toLocaleString("id-ID")}`],
+    [],
+    report.columns,
+    ...report.rows,
+  ];
+  const csv = headerLines.map((row) => row.map(esc).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  const slug = report.reportType.toLowerCase().replace(/_/g, "-");
+  link.setAttribute(
+    "download",
+    `kasstok-laporan-${slug}-${new Date(report.createdAt).toISOString().slice(0, 10)}.csv`
+  );
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function openPrintableBusinessReport(
+  report: GeneratedReport,
+  store: StoreProfile
+): void {
+  const win = window.open("", "_blank", "width=960,height=780");
+  if (!win) {
+    alert(
+      "Pop-up diblokir browser. Izinkan pop-up untuk membuka dokumen PDF laporan."
+    );
+    return;
+  }
+
+  const metricsHtml = report.summaryMetrics
+    .map(
+      (m) => `
+      <div class="kpi">
+        <div class="kpi-label">${escapeHtml(m.label)}</div>
+        <div class="kpi-value">${escapeHtml(m.value)}</div>
+        ${m.note ? `<div class="kpi-note">${escapeHtml(m.note)}</div>` : ""}
+      </div>`
+    )
+    .join("");
+
+  const headerCells = report.columns
+    .map((c) => `<th>${escapeHtml(c)}</th>`)
+    .join("");
+
+  const bodyRows = report.rows
+    .map(
+      (row) =>
+        `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`
+    )
+    .join("");
+
+  const recHtml =
+    report.recommendations.length > 0
+      ? `
+      <div class="rec-box">
+        <div class="rec-title">RINGKASAN & REKOMENDASI OPERASIONAL</div>
+        <ul>
+          ${report.recommendations.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}
+        </ul>
+      </div>`
+      : "";
+
+  const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(report.title)} - KasStok</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0F172A;
+      max-width: 860px;
+      margin: 24px auto;
+      padding: 0 20px 32px;
+      line-height: 1.5;
+    }
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #F1F5F9;
+      border: 1px solid #CBD5E1;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 20px;
+    }
+    .print-btn {
+      background: #2563EB;
+      color: #FFFFFF;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      border-bottom: 2px solid #0F172A;
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    .badge {
+      display: inline-block;
+      background: #EFF6FF;
+      color: #1D4ED8;
+      border: 1px solid #BFDBFE;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    h1 { font-size: 20px; margin: 8px 0 4px; color: #0F172A; }
+    .sub { font-size: 12.5px; color: #475569; }
+    .meta { text-align: right; font-size: 12px; color: #475569; }
+    .meta strong { color: #0F172A; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      border: 1px solid #CBD5E1;
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: #F8FAFC;
+    }
+    .kpi-label {
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: #64748B;
+      letter-spacing: 0.03em;
+    }
+    .kpi-value {
+      font-size: 15px;
+      font-weight: 800;
+      color: #0F172A;
+      margin-top: 3px;
+    }
+    .kpi-note { font-size: 10.5px; color: #475569; margin-top: 2px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      margin-top: 6px;
+    }
+    th {
+      background: #0F172A;
+      color: #FFFFFF;
+      text-align: left;
+      padding: 8px 9px;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    td {
+      border-bottom: 1px solid #E2E8F0;
+      padding: 7px 9px;
+      color: #1E293B;
+      vertical-align: top;
+    }
+    tr:nth-child(even) td { background: #F8FAFC; }
+    .rec-box {
+      margin-top: 18px;
+      border: 1px solid #BFDBFE;
+      background: #EFF6FF;
+      border-radius: 10px;
+      padding: 12px 16px;
+      break-inside: avoid;
+    }
+    .rec-title {
+      font-size: 11px;
+      font-weight: 800;
+      color: #1E40AF;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+    .rec-box ul { margin: 0; padding-left: 18px; font-size: 12px; color: #1E293B; }
+    .rec-box li { margin: 4px 0; }
+    .footer {
+      margin-top: 26px;
+      padding-top: 10px;
+      border-top: 1px solid #CBD5E1;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: #64748B;
+    }
+    @media print {
+      .toolbar { display: none !important; }
+      body { margin: 0; padding: 0; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <span style="font-size:12px;font-weight:600;color:#334155;">Dokumen Laporan Resmi Siap Cetak / Simpan PDF (ID: ${escapeHtml(report.id)})</span>
+    <button class="print-btn" onclick="window.print()">Cetak / Simpan sebagai PDF</button>
+  </div>
+
+  <div class="header">
+    <div>
+      <div class="badge">Dokumen Laporan Operasional - KasStok</div>
+      <h1>${escapeHtml(report.title)}</h1>
+      <div class="sub">${escapeHtml(report.subtitle)}</div>
+    </div>
+    <div class="meta">
+      <div><strong>KasStok</strong></div>
+      <div>${escapeHtml(store.storeName)}</div>
+      <div>Dicetak: ${new Date(report.createdAt).toLocaleString("id-ID")}</div>
+      <div>Pemilik: ${escapeHtml(store.ownerName)}</div>
+    </div>
+  </div>
+
+  <div class="kpi-grid">${metricsHtml}</div>
+
+  <table>
+    <thead><tr>${headerCells}</tr></thead>
+    <tbody>${bodyRows}</tbody>
+  </table>
+
+  ${recHtml}
+
+  <div class="footer">
+    <div>KasStok Operations - Data Sintetis Demo Tech League 2026</div>
+    <div>ID Laporan: <strong>${escapeHtml(report.id)}</strong></div>
+  </div>
+</body>
+</html>`;
+
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+}

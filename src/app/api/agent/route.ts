@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { run, newApprovals } = await runKasStokAgent({
+    const { run, newApprovals, generatedReports } = await runKasStokAgent({
       userPrompt: prompt,
       previousInteractionId: body.previousInteractionId,
       isAdaptiveReplan: body.isAdaptiveReplan,
@@ -31,6 +31,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       run,
       newApprovals,
+      generatedReports,
       db: getDatabase(),
     });
   } catch (err) {

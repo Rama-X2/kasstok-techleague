@@ -6,11 +6,14 @@ import {
   getDatabase,
   loadDatabase,
   recordEmailDispatch,
+  recordGeneratedReport,
   saveDatabase,
 } from "@/lib/db/store";
 import {
+  BusinessReportType,
   DiscountItemPlan,
   EmailDispatchRecord,
+  GeneratedReport,
   LowStockAlertItem,
   PendingApproval,
   PurchaseOrder,
@@ -28,11 +31,13 @@ export type ToolCategory = "SAFE_READ" | "SAFE_COMPUTE" | "CRITICAL_WRITE";
 export const TOOL_CATEGORIES: Record<string, ToolCategory> = {
   get_inventory_status: "SAFE_READ",
   get_cashflow_summary: "SAFE_READ",
+  get_customer_orders_summary: "SAFE_READ",
   get_recent_transactions: "SAFE_READ",
   get_purchase_orders_and_emails: "SAFE_READ",
   compare_supplier_offers: "SAFE_READ",
   analyze_sales_csv_report: "SAFE_COMPUTE",
   simulate_restock_plan: "SAFE_COMPUTE",
+  generate_business_report: "SAFE_COMPUTE",
   create_and_send_po: "CRITICAL_WRITE",
   apply_deadstock_discount: "CRITICAL_WRITE",
   send_low_stock_alert_email: "CRITICAL_WRITE",
@@ -255,11 +260,60 @@ export const AGENT_TOOL_DECLARATIONS = [
       required: [],
     },
   },
+  {
+    type: "function" as const,
+    name: "get_customer_orders_summary",
+    description:
+      "Membaca data pesanan pembeli sintetis (Customer Orders) dari basis data: jumlah total order, jumlah pembeli unik (berapa orang yang sudah melakukan order), jumlah pembeli repeat order, total unit terjual, omzet, laba, rincian per kanal (Shopee, Tokopedia, TikTok Shop, Kasir Toko), dan daftar pesanan terbaru.",
+    parameters: {
+      type: "object",
+      properties: {
+        channel: {
+          type: "string",
+          enum: ["ALL", "Shopee", "Tokopedia", "TikTok Shop", "Kasir Toko"],
+          description: "Filter kanal penjualan (default ALL).",
+        },
+        limit: {
+          type: "number",
+          description: "Jumlah daftar pesanan terbaru yang ditampilkan (default 10, maksimal 25).",
+        },
+      },
+      required: [],
+    },
+  },
+  {
+    type: "function" as const,
+    name: "generate_business_report",
+    description:
+      "Menyusun dokumen laporan bisnis resmi siap unduh dalam format PDF (cetak) dan CSV berdasarkan data riil di basis data KasStok. Gunakan tool ini setiap kali pengguna meminta dokumen laporan penjualan/order, laporan stok barang, laporan pemesanan (PO), atau laporan ringkasan eksekutif.",
+    parameters: {
+      type: "object",
+      properties: {
+        report_type: {
+          type: "string",
+          enum: [
+            "SALES_ORDERS",
+            "INVENTORY_STOCK",
+            "PROCUREMENT_PO",
+            "EXECUTIVE_SUMMARY",
+          ],
+          description:
+            "Jenis dokumen laporan: SALES_ORDERS (laporan penjualan & jumlah pembeli/order), INVENTORY_STOCK (laporan kondisi stok gudang, kritis & dead-stock), PROCUREMENT_PO (laporan pemesanan Purchase Order & email pemasok), atau EXECUTIVE_SUMMARY (ringkasan eksekutif gabungan kas, penjualan, stok, dan PO).",
+        },
+        custom_title: {
+          type: "string",
+          description: "Judul khusus laporan jika diminta pengguna (opsional).",
+        },
+      },
+      required: ["report_type"],
+    },
+  },
 ];
 
 export interface ToolExecutionOutcome {
   result: Record<string, unknown>;
   triggeredApproval?: PendingApproval;
+  generatedReport?: GeneratedReport;
 }
 
 export function executeAgentTool(
@@ -467,6 +521,463 @@ export function executeAgentTool(
           mode: e.mode,
           sentAt: e.sentAt,
         })),
+      },
+    };
+  }
+
+  if (toolName === "get_customer_orders_summary") {
+    const channelFilter = String(args.channel || "ALL");
+    const limit = Math.min(25, Math.max(1, Number(args.limit ?? 10)));
+    const orders = db.customerOrders.filter((ord) =>
+      channelFilter === "ALL"
+        ? true
+        : ord.channel.toLowerCase().includes(channelFilter.toLowerCase())
+    );
+
+    const buyerFrequency = new Map<string, number>();
+    const byChannel: Record<
+      string,
+      { orders: number; units: number; revenueRp: number }
+    > = {};
+    const byStatus: Record<string, number> = {};
+    const productStats = new Map<
+      string,
+      { sku: string; productName: string; units: number; revenueRp: number }
+    >();
+
+    let totalUnitsSold = 0;
+    let totalRevenueRp = 0;
+    let totalProfitRp = 0;
+
+    for (const ord of orders) {
+      buyerFrequency.set(
+        ord.customerCode,
+        (buyerFrequency.get(ord.customerCode) ?? 0) + 1
+      );
+      totalUnitsSold += ord.quantity;
+      totalRevenueRp += ord.totalAmountRp;
+      totalProfitRp += ord.profitRp;
+
+      if (!byChannel[ord.channel]) {
+        byChannel[ord.channel] = { orders: 0, units: 0, revenueRp: 0 };
+      }
+      byChannel[ord.channel].orders += 1;
+      byChannel[ord.channel].units += ord.quantity;
+      byChannel[ord.channel].revenueRp += ord.totalAmountRp;
+
+      byStatus[ord.status] = (byStatus[ord.status] ?? 0) + 1;
+
+      const prevProd = productStats.get(ord.productId) ?? {
+        sku: ord.sku,
+        productName: ord.productName,
+        units: 0,
+        revenueRp: 0,
+      };
+      prevProd.units += ord.quantity;
+      prevProd.revenueRp += ord.totalAmountRp;
+      productStats.set(ord.productId, prevProd);
+    }
+
+    const uniqueBuyersCount = buyerFrequency.size;
+    const repeatBuyersCount = Array.from(buyerFrequency.values()).filter(
+      (count) => count > 1
+    ).length;
+    const topProducts = Array.from(productStats.values())
+      .sort((a, b) => b.revenueRp - a.revenueRp)
+      .slice(0, 5);
+
+    return {
+      result: {
+        channelFilter,
+        noteSyntheticData:
+          "Seluruh catatan pembeli menggunakan kode pelanggan sintetis anonim (CUST-XXX) tanpa identitas pribadi asli.",
+        totalOrdersCount: orders.length,
+        uniqueBuyersCount,
+        repeatBuyersCount,
+        totalUnitsSold,
+        totalRevenueRp,
+        totalProfitRp,
+        averageOrderValueRp:
+          orders.length > 0 ? Math.round(totalRevenueRp / orders.length) : 0,
+        byChannel,
+        byStatus,
+        topProducts,
+        recentOrders: orders.slice(0, limit).map((o) => ({
+          orderNumber: o.orderNumber,
+          createdAt: o.createdAt,
+          customerCode: o.customerCode,
+          customerLabel: o.customerLabel,
+          channel: o.channel,
+          sku: o.sku,
+          productName: o.productName,
+          quantity: o.quantity,
+          totalAmountRp: o.totalAmountRp,
+          status: o.status,
+        })),
+      },
+    };
+  }
+
+  if (toolName === "generate_business_report") {
+    const rawType = String(args.report_type || "EXECUTIVE_SUMMARY").toUpperCase();
+    const validTypes: BusinessReportType[] = [
+      "SALES_ORDERS",
+      "INVENTORY_STOCK",
+      "PROCUREMENT_PO",
+      "EXECUTIVE_SUMMARY",
+    ];
+    const reportType: BusinessReportType = validTypes.includes(
+      rawType as BusinessReportType
+    )
+      ? (rawType as BusinessReportType)
+      : "EXECUTIVE_SUMMARY";
+    const customTitle = String(args.custom_title || "").trim();
+    const fmtRp = (v: number) => `Rp${Math.round(v).toLocaleString("id-ID")}`;
+    const nowIso = new Date().toISOString();
+    const reportId = `RPT-${Date.now().toString().slice(-6)}-${Math.random()
+      .toString(36)
+      .slice(2, 5)
+      .toUpperCase()}`;
+
+    let report: GeneratedReport;
+
+    if (reportType === "SALES_ORDERS") {
+      const orders = db.customerOrders;
+      const uniqueBuyers = new Set(orders.map((o) => o.customerCode)).size;
+      const totalRevenue = orders.reduce((s, o) => s + o.totalAmountRp, 0);
+      const totalProfit = orders.reduce((s, o) => s + o.profitRp, 0);
+      const totalUnits = orders.reduce((s, o) => s + o.quantity, 0);
+      const marginPct =
+        totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 100) : 0;
+
+      report = {
+        id: reportId,
+        createdAt: nowIso,
+        reportType,
+        title: customTitle || "Laporan Penjualan & Pesanan Pembeli",
+        subtitle: `Rekapitulasi transaksi order omnichannel ${db.store.storeName} (data sintetis terstruktur).`,
+        summaryMetrics: [
+          {
+            label: "Total Pesanan",
+            value: `${orders.length} Order`,
+            note: `${totalUnits} unit terjual`,
+          },
+          {
+            label: "Pembeli Unik",
+            value: `${uniqueBuyers} Pembeli`,
+            note: "Kode anonim CUST-XXX",
+          },
+          {
+            label: "Total Omzet Order",
+            value: fmtRp(totalRevenue),
+            note: "Lintas kanal aktif",
+          },
+          {
+            label: "Estimasi Laba Kotor",
+            value: fmtRp(totalProfit),
+            note: `Margin rata-rata ${marginPct}%`,
+          },
+        ],
+        columns: [
+          "No. Order",
+          "Pembeli (Anonim)",
+          "Kanal",
+          "Produk & SKU",
+          "Qty",
+          "Total",
+          "Status",
+        ],
+        rows: orders.map((o) => [
+          o.orderNumber,
+          `${o.customerCode} (${o.customerLabel})`,
+          o.channel,
+          `${o.productName} [${o.sku}]`,
+          `${o.quantity} unit`,
+          fmtRp(o.totalAmountRp),
+          o.status,
+        ]),
+        recommendations: [
+          `Tercatat ${uniqueBuyers} pembeli unik dengan total ${orders.length} pesanan senilai ${fmtRp(totalRevenue)}.`,
+          "Pertahankan ketersediaan SKU fast-moving di Shopee, Tokopedia, dan TikTok Shop agar tingkat repeat order terus naik.",
+          "Lakukan rekap CSV penjualan harian setiap malam pada menu Buku Kas agar data order dan stok selalu sinkron.",
+        ],
+      };
+    } else if (reportType === "INVENTORY_STOCK") {
+      const products = db.products;
+      const criticalCount = products.filter(
+        (p) => p.status === "CRITICAL_LOW"
+      ).length;
+      const lowCount = products.filter((p) => p.status === "LOW").length;
+      const deadCount = products.filter((p) => p.status === "DEAD_STOCK").length;
+      const totalAssetRp = products.reduce(
+        (s, p) => s + p.currentStock * p.costPriceRp,
+        0
+      );
+      const deadCapitalRp = products
+        .filter((p) => p.status === "DEAD_STOCK")
+        .reduce((s, p) => s + p.currentStock * p.costPriceRp, 0);
+
+      const statusText = (s: string) => {
+        if (s === "CRITICAL_LOW") return "KRITIS (<2 hr)";
+        if (s === "LOW") return "MENIPIS";
+        if (s === "DEAD_STOCK") return "DEAD-STOCK";
+        return "AMAN";
+      };
+
+      report = {
+        id: reportId,
+        createdAt: nowIso,
+        reportType,
+        title: customTitle || "Laporan Kondisi Stok Barang & Gudang",
+        subtitle: `Audit menyeluruh seluruh SKU gudang ${db.store.storeName}, status Reorder Point, dan modal tertahan.`,
+        summaryMetrics: [
+          {
+            label: "Total SKU Gudang",
+            value: `${products.length} SKU`,
+            note: `${products.reduce((s, p) => s + p.currentStock, 0)} unit fisik`,
+          },
+          {
+            label: "Perlu Restock",
+            value: `${criticalCount + lowCount} SKU`,
+            note: `${criticalCount} kritis, ${lowCount} menipis`,
+          },
+          {
+            label: "Modal Dead-Stock",
+            value: fmtRp(deadCapitalRp),
+            note: `${deadCount} SKU mengendap >=35 hr`,
+          },
+          {
+            label: "Total Nilai Aset HPP",
+            value: fmtRp(totalAssetRp),
+            note: "Valuasi harga modal",
+          },
+        ],
+        columns: [
+          "SKU",
+          "Nama Produk",
+          "Kategori",
+          "Stok / ROP",
+          "Laju Jual",
+          "HPP Modal",
+          "Harga Jual",
+          "Status",
+        ],
+        rows: products.map((p) => [
+          p.sku,
+          p.name,
+          p.category,
+          `${p.currentStock} / min ${p.reorderPoint} ${p.unit}`,
+          `${p.dailySalesVelocity}/hr`,
+          fmtRp(p.costPriceRp),
+          p.activeDiscountPercent > 0
+            ? `${fmtRp(Math.round(p.sellingPriceRp * (1 - p.activeDiscountPercent / 100)))} (-${p.activeDiscountPercent}%)`
+            : fmtRp(p.sellingPriceRp),
+          statusText(p.status),
+        ]),
+        recommendations: [
+          criticalCount + lowCount > 0
+            ? `Segera proses pengadaan ulang untuk ${criticalCount} SKU kritis dan ${lowCount} SKU menipis agar tidak kehilangan omzet.`
+            : "Seluruh stok fast-moving berada pada batas aman di atas Reorder Point.",
+          deadCount > 0
+            ? `Aktifkan kampanye diskon cuci gudang terukur untuk mencairkan modal tertahan ${fmtRp(deadCapitalRp)} pada ${deadCount} SKU dead-stock.`
+            : "Tidak ada modal yang tertahan pada barang dead-stock.",
+        ],
+      };
+    } else if (reportType === "PROCUREMENT_PO") {
+      const pos = db.purchaseOrders;
+      const totalPoValue = pos.reduce((s, po) => s + po.totalAmountRp, 0);
+      const pendingCount = db.pendingApprovals.filter(
+        (a) => a.status === "PENDING"
+      ).length;
+      const deliveredEmails = db.emailDispatches.filter(
+        (e) => e.delivered
+      ).length;
+
+      report = {
+        id: reportId,
+        createdAt: nowIso,
+        reportType,
+        title: customTitle || "Laporan Pemesanan Stok (Purchase Order) & Pemasok",
+        subtitle: `Riwayat pengadaan B2B, status pengiriman Email Resend, dan otorisasi HITL ${db.store.storeName}.`,
+        summaryMetrics: [
+          {
+            label: "Total PO Disetujui",
+            value: `${pos.length} PO`,
+            note: "Terekam di sistem",
+          },
+          {
+            label: "Total Nilai Belanja PO",
+            value: fmtRp(totalPoValue),
+            note: "Akumulasi pengadaan",
+          },
+          {
+            label: "Antrean HITL Aktif",
+            value: `${pendingCount} Draf`,
+            note: "Menunggu otorisasi",
+          },
+          {
+            label: "Email Resend Terkirim",
+            value: `${deliveredEmails} / ${db.emailDispatches.length}`,
+            note: "PO, Alert & Promo",
+          },
+        ],
+        columns: [
+          "Nomor PO",
+          "Tanggal",
+          "Pemasok",
+          "Rincian Item",
+          "Total Nilai",
+          "Status PO",
+          "Email Resend",
+        ],
+        rows:
+          pos.length > 0
+            ? pos.map((po) => [
+                po.poNumber,
+                new Date(po.approvedAt).toLocaleDateString("id-ID"),
+                `${po.supplierName} (${po.supplierCity})`,
+                po.items
+                  .map((i) => `${i.sku} (${i.quantity}x)`)
+                  .join(", "),
+                fmtRp(po.totalAmountRp),
+                po.status,
+                po.emailDelivered ? `Terkirim (${po.emailMode})` : "Belum",
+              ])
+            : [
+                [
+                  "-",
+                  "-",
+                  "Belum ada PO final",
+                  "Jalankan agen restock & setujui di Gerbang HITL",
+                  "Rp0",
+                  "-",
+                  "-",
+                ],
+              ],
+        recommendations: [
+          `Saldo kas aktif saat ini ${fmtRp(db.store.cashBalanceRp)} dengan cadangan kas aman ${fmtRp(db.guardrails.minSafeCashReserveRp)} (anggaran belanja bebas: ${fmtRp(Math.max(0, db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp))}).`,
+          pendingCount > 0
+            ? `Terdapat ${pendingCount} draf aksi yang menunggu verifikasi pemilik di Gerbang Persetujuan (HITL).`
+            : "Tidak ada antrean draf PO yang tertunda saat ini.",
+        ],
+      };
+    } else {
+      const orders = db.customerOrders;
+      const uniqueBuyers = new Set(orders.map((o) => o.customerCode)).size;
+      const totalOrderRev = orders.reduce((s, o) => s + o.totalAmountRp, 0);
+      const urgentCount = db.products.filter(
+        (p) => p.status === "CRITICAL_LOW" || p.status === "LOW"
+      ).length;
+      const deadCount = db.products.filter(
+        (p) => p.status === "DEAD_STOCK"
+      ).length;
+      const totalPoVal = db.purchaseOrders.reduce(
+        (s, p) => s + p.totalAmountRp,
+        0
+      );
+      const totalIn = db.transactions
+        .filter((t) => t.type === "IN")
+        .reduce((s, t) => s + t.amountRp, 0);
+      const totalOut = db.transactions
+        .filter((t) => t.type === "OUT")
+        .reduce((s, t) => s + t.amountRp, 0);
+
+      report = {
+        id: reportId,
+        createdAt: nowIso,
+        reportType: "EXECUTIVE_SUMMARY",
+        title: customTitle || "Laporan Ringkasan Eksekutif Operasional Toko",
+        subtitle: `Laporan terpadu kas harian, pesanan pembeli, stok gudang, dan pengadaan PO ${db.store.storeName}.`,
+        summaryMetrics: [
+          {
+            label: "Saldo Kas Aktif",
+            value: fmtRp(db.store.cashBalanceRp),
+            note: `Min aman ${fmtRp(db.guardrails.minSafeCashReserveRp)}`,
+          },
+          {
+            label: "Pesanan & Pembeli",
+            value: `${orders.length} Order / ${uniqueBuyers} Pembeli`,
+            note: `Omzet ${fmtRp(totalOrderRev)}`,
+          },
+          {
+            label: "Kesehatan Gudang",
+            value: `${urgentCount} Restock / ${deadCount} Dead`,
+            note: `Dari ${db.products.length} total SKU`,
+          },
+          {
+            label: "Pengadaan PO",
+            value: `${db.purchaseOrders.length} PO`,
+            note: `Total ${fmtRp(totalPoVal)}`,
+          },
+        ],
+        columns: ["Area Operasional", "Indikator Utama", "Nilai Saat Ini", "Keterangan"],
+        rows: [
+          [
+            "Keuangan & Kas",
+            "Saldo Kas Aktif",
+            fmtRp(db.store.cashBalanceRp),
+            `Anggaran bebas di atas cadangan: ${fmtRp(Math.max(0, db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp))}`,
+          ],
+          [
+            "Arus Kas Buku Kas",
+            "Masuk vs Keluar",
+            `+${fmtRp(totalIn)} / -${fmtRp(totalOut)}`,
+            `Arus bersih: ${fmtRp(totalIn - totalOut)} (${db.transactions.length} transaksi)`,
+          ],
+          [
+            "Penjualan & Order",
+            "Total Order & Pembeli Unik",
+            `${orders.length} Order (${uniqueBuyers} Pembeli)`,
+            `Total omzet order tercatat ${fmtRp(totalOrderRev)}`,
+          ],
+          [
+            "Gudang & Inventori",
+            "SKU Perlu Restock",
+            `${urgentCount} SKU`,
+            `${db.products.filter((p) => p.status === "CRITICAL_LOW").length} berstatus KRITIS (<2 hari habis)`,
+          ],
+          [
+            "Gudang & Inventori",
+            "Barang Dead-Stock",
+            `${deadCount} SKU`,
+            `Modal tertahan ${fmtRp(db.products.filter((p) => p.status === "DEAD_STOCK").reduce((s, p) => s + p.currentStock * p.costPriceRp, 0))}`,
+          ],
+          [
+            "Pengadaan B2B",
+            "Purchase Order & Email",
+            `${db.purchaseOrders.length} PO / ${db.emailDispatches.length} Email`,
+            `${db.pendingApprovals.filter((a) => a.status === "PENDING").length} antrean persetujuan HITL aktif`,
+          ],
+        ],
+        recommendations: [
+          `Fokus utama: amankan ${urgentCount} SKU menipis/kritis dengan tetap mempertahankan saldo kas di atas ${fmtRp(db.guardrails.minSafeCashReserveRp)}.`,
+          `Cairkan ${deadCount} SKU dead-stock menggunakan promo cuci gudang agar modal kembali mengalir ke SKU terlaris.`,
+          "Gunakan laporan per kategori (Laporan Penjualan, Laporan Stok, atau Laporan PO) untuk rincian baris penuh.",
+        ],
+      };
+    }
+
+    recordGeneratedReport(report);
+    appendAuditLog({
+      actor: "AI_AGENT",
+      actorLabel: "KasStok Document Generator",
+      eventType: "BUSINESS_REPORT_GENERATED",
+      summary: `Menyusun dokumen resmi: ${report.title} (${report.rows.length} baris)`,
+      details: `ID Laporan: ${report.id} | Jenis: ${report.reportType} | Format siap unduh: PDF & CSV`,
+      badge: "SAFE",
+    });
+
+    return {
+      generatedReport: report,
+      result: {
+        status: "REPORT_DOCUMENT_READY",
+        reportId: report.id,
+        reportType: report.reportType,
+        title: report.title,
+        rowCount: report.rows.length,
+        summaryMetrics: report.summaryMetrics,
+        instructionToAgent:
+          "Dokumen laporan resmi siap unduh (PDF & CSV) telah berhasil disusun dan langsung ditampilkan sebagai kartu dokumen di layar pengguna. Ringkas poin metrik utamanya secara singkat dan arahkan pengguna menekan tombol Buka / Cetak PDF atau Unduh CSV pada kartu dokumen tersebut.",
       },
     };
   }

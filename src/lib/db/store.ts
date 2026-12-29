@@ -5,7 +5,9 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import {
   AuditLogEntry,
   CashTransaction,
+  CustomerOrder,
   EmailDispatchRecord,
+  GeneratedReport,
   GuardrailPolicy,
   KasStokDatabase,
   PendingApproval,
@@ -14,7 +16,11 @@ import {
   PurchaseOrderItem,
   Supplier,
 } from "@/types/kasstok";
-import { computeStockStatus, createInitialSeedDatabase } from "./seed-data";
+import {
+  computeStockStatus,
+  createDefaultSyntheticOrders,
+  createInitialSeedDatabase,
+} from "./seed-data";
 
 const SUPABASE_STATE_ROW_ID = "default_demo_store";
 
@@ -79,6 +85,10 @@ function normalizeDatabase(raw: KasStokDatabase): KasStokDatabase {
   );
 
   if (!Array.isArray(raw.emailDispatches)) raw.emailDispatches = [];
+  if (!Array.isArray(raw.customerOrders) || raw.customerOrders.length === 0) {
+    raw.customerOrders = createDefaultSyntheticOrders();
+  }
+  if (!Array.isArray(raw.generatedReports)) raw.generatedReports = [];
   raw.emailDispatches = raw.emailDispatches.map((d) => ({
     ...d,
     to: scrubPersonalEmail(d.to, defaultEmail),
@@ -258,6 +268,13 @@ export function appendAuditLog(
   db.auditLogs.unshift(created);
   saveDatabase(db);
   return created;
+}
+
+export function recordGeneratedReport(report: GeneratedReport): void {
+  const db = getDatabase();
+  db.generatedReports.unshift(report);
+  db.generatedReports = db.generatedReports.slice(0, 20);
+  saveDatabase(db);
 }
 
 export function recordEmailDispatch(record: EmailDispatchRecord): void {
@@ -443,13 +460,35 @@ export async function updateProductStockOrRecordSale(input: {
     saleRevenueRp = sold * effectivePrice;
     db.store.cashBalanceRp += saleRevenueRp;
 
+    const nowIso = new Date().toISOString();
+    const nextOrderNum = db.customerOrders.length + 1;
+    const customerIdx = nextOrderNum;
+    const orderCode = `ORD-MAN-${String(nextOrderNum).padStart(4, "0")}`;
+    const newOrder: CustomerOrder = {
+      id: `ORD-${Date.now().toString().slice(-5)}`,
+      orderNumber: orderCode,
+      createdAt: nowIso,
+      customerCode: `CUST-${String(customerIdx).padStart(3, "0")}`,
+      customerLabel: `Pembeli Sintetis #${String(customerIdx).padStart(3, "0")}`,
+      channel: (input.channel || "Toko Online").replace(" Mall UMKM", ""),
+      productId: prod.id,
+      sku: prod.sku,
+      productName: prod.name,
+      quantity: sold,
+      unitPriceRp: effectivePrice,
+      totalAmountRp: saleRevenueRp,
+      profitRp: Math.max(0, (effectivePrice - prod.costPriceRp) * sold),
+      status: "SELESAI",
+    };
+    db.customerOrders.unshift(newOrder);
+
     db.transactions.unshift({
       id: `TRX-${Date.now().toString().slice(-5)}`,
-      timestamp: new Date().toISOString(),
+      timestamp: nowIso,
       type: "IN",
       category: `Penjualan (${input.channel || "Toko Online"})`,
       amountRp: saleRevenueRp,
-      description: `Penjualan ${sold} ${prod.unit} ${prod.name}`,
+      description: `Penjualan ${sold} ${prod.unit} ${prod.name} (${orderCode})`,
       referenceId: prod.sku,
     });
   } else if (input.mode === "RESTOCK_MANUAL") {

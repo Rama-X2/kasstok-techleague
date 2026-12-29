@@ -50,12 +50,30 @@ export async function POST(req: NextRequest) {
     const now = new Date().toISOString();
     const recapRef = `CSV-${now.slice(0, 10).replace(/-/g, "")}-${Date.now().toString().slice(-3)}`;
 
-    // Deduct sold stock for each matched product
+    // Deduct sold stock for each matched product & record synthetic customer orders
+    let orderSeq = db.customerOrders.length;
     for (const row of summary.salesRows) {
       const prod = db.products.find((p) => p.id === row.productId);
       if (prod) {
         prod.currentStock = Math.max(0, prod.currentStock - row.qtySold);
         prod.daysSinceLastSale = 0;
+        orderSeq += 1;
+        db.customerOrders.unshift({
+          id: `ORD-CSV-${Date.now().toString().slice(-4)}-${orderSeq}`,
+          orderNumber: `ORD-CSV-${String(orderSeq).padStart(4, "0")}`,
+          createdAt: now,
+          customerCode: `CUST-${String(orderSeq).padStart(3, "0")}`,
+          customerLabel: `Pembeli Sintetis #${String(orderSeq).padStart(3, "0")}`,
+          channel: (row.channel || "Marketplace").replace(" Mall UMKM", ""),
+          productId: prod.id,
+          sku: prod.sku,
+          productName: prod.name,
+          quantity: row.qtySold,
+          unitPriceRp: row.unitSellingPriceRp,
+          totalAmountRp: row.revenueRp,
+          profitRp: row.profitRp,
+          status: "SELESAI",
+        });
       }
     }
     recalculateAllProductStatuses(db);

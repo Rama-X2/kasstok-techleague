@@ -18,14 +18,14 @@
    - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas** dan mengurangi stok gudang.
 2. **Manajemen Gudang Full CRUD (Tambah, Edit, Jual/Stok, Hapus), Pencarian, Grafik Stok & Pratinjau Etalase Toko**
    - Mendukung penambahan barang baru, **edit detail produk (nama, harga modal/jual, ROP)**, pencatatan penjualan / perubahan stok manual, kotak pencarian instan, grafik distribusi kesehatan stok, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
-3. **Deteksi Proaktif, Floating AI Assistant & 10 Autonomous Tools (`@google/genai` Interactions API)**
-   - Tersedia baik pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman (desktop & mobile) sehingga pengguna dapat bertanya bebas atau memberi perintah operasional kapan saja.
-   - Agen memecah sub-tugas secara otonom menggunakan **10 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
+3. **Analitik Pesanan Pembeli Sintetis, Generator Dokumen Laporan (PDF & CSV) & 12 Autonomous Tools (`@google/genai` Interactions API)**
+   - Tersedia pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman (desktop & mobile) sehingga pengguna dapat bertanya jumlah pembeli/order, meminta pembuatan dokumen laporan resmi siap cetak **PDF** & unduh **CSV** (*Laporan Penjualan & Order*, *Laporan Stok Barang*, *Laporan Pemesanan PO*, dan *Ringkasan Eksekutif*), atau memberi perintah pengadaan kapan saja.
+   - Agen memecah sub-tugas secara otonom menggunakan **12 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_customer_orders_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `generate_business_report`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
 4. **Transparansi Penuh (*Jejak Eksekusi Sistem*) & Gerbang Persetujuan HITL**
    - Seluruh tahapan penalaran agen dan *payload* JSON pemanggilan *tool* ditampilkan transparan di layar.
    - Sebelum uang kas berkurang, harga etalase berubah, atau email keluar, agen **wajib berhenti** di **Gerbang Persetujuan (HITL)**. Pemilik toko dapat mengatur *Policy Guardrails*, mengedit kuantitas/diskon/alamat email (*Ubah Detail*), meminta **Revisi Ulang (*Adaptive Re-plan*)**, menolak, atau menyetujui eksekusi.
-5. **Aksi Eksternal Nyata (Resend Email API, PDF PO & Ekspor CSV)**
-   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** siap cetak, mengekspor `.csv` (Inventori, Buku Kas, Audit Log), dan merekam ke **Immutable Audit Log**.
+5. **Aksi Eksternal Nyata (Resend Email API, Dokumen Laporan PDF/CSV & PDF PO)**
+   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** dan **Dokumen Laporan Bisnis (PDF & CSV)** siap unduh, mengekspor `.csv` (Inventori, Buku Kas, Audit Log), dan merekam ke **Immutable Audit Log**.
 
 ---
 
@@ -101,7 +101,7 @@ SUPABASE_SERVICE_ROLE_KEY=
 1. Buka **KasStok** di `https://kasstok-techleague.vercel.app` atau `http://localhost:3000` (langsung masuk ke sesi demo `Pemilik Toko (Demo)` tanpa hambatan login).
 2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh CSV** -> klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional -> klik **Bukukan ke Buku Kas & Kurangi Stok**, lalu coba fitur pencarian transaksi.
 3. Buka menu **Gudang & Etalase SKU** untuk melihat grafik distribusi kesehatan stok, mencoba kotak pencarian, tombol **Edit** detail produk, **Jual / Stok**, serta **Etalase Toko**.
-4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (atau buka menu **Ringkasan & Agen AI**), lalu jalankan skenario **"Audit stok kritis & siapkan PO aman kas"** atau **"Kirim email peringatan stok menipis (Resend)"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
+4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (atau buka menu **Ringkasan & Agen AI**), lalu coba tanyakan **"Berapa orang yang sudah melakukan order?"**, **"Buatkan dokumen laporan penjualan & stok"** (langsung menghasilkan kartu unduh **PDF & CSV**), atau jalankan **"Audit stok kritis & siapkan PO aman kas"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
 5. Pada kolom **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail**, coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** -> unduh **PDF Purchase Order** dan periksa riwayat di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
 
 ---
@@ -111,7 +111,7 @@ SUPABASE_SERVICE_ROLE_KEY=
 Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk pengujian mandiri (*smoke test*) dewan juri dan pemilih QR Poster:
 
 - **Sesi Demo Otomatis:** `Pemilik Toko (Demo)` (*Pemilik UMKM - Toko Berkah Nusantara*)
-- **Data Uji & Privasi:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 3 pemasok B2B `@demo.kasstok.id`, alamat notifikasi sintetis `owner.demo@demo.kasstok.id`, dan buku kas simulasi tanpa data pribadi nyata).
+- **Data Uji & Privasi:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 14 pesanan pembeli anonim `CUST-001`..`CUST-011`, 3 pemasok B2B `@demo.kasstok.id`, alamat notifikasi sintetis `owner.demo@demo.kasstok.id`, dan buku kas simulasi tanpa data pribadi nyata).
 - **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di pojok kiri bawah *sidebar* kapan saja untuk mengembalikan saldo kas (`Rp8.450.000`), stok gudang, buku kas, dan antrean persetujuan ke kondisi awal.
 
 ---

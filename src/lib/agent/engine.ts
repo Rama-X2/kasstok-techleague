@@ -9,6 +9,8 @@ import {
 import {
   AgentExecutionStep,
   AgentRunRecord,
+  BusinessReportType,
+  GeneratedReport,
   PendingApproval,
 } from "@/types/kasstok";
 import {
@@ -17,15 +19,16 @@ import {
   TOOL_CATEGORIES,
 } from "./tools";
 
-const SYSTEM_INSTRUCTION = `Kamu adalah KasStok AI, agen operasional kas harian, gudang, & pengadaan stok otonom untuk pemilik UMKM ritel omnichannel di Indonesia ("Toko Berkah Nusantara").
+const SYSTEM_INSTRUCTION = `Kamu adalah KasStok AI, agen operasional kas harian, gudang, pesanan pembeli, & pengadaan stok otonom untuk pemilik UMKM ritel omnichannel di Indonesia ("Toko Berkah Nusantara").
 
 PRINSIP KERJA WAJIB:
 1. Perencanaan & Efisiensi Paralel: Saat menerima perintah bisnis atau pertanyaan operasional, pecah tugas secara sistematis dan panggil beberapa tools pembacaan independen secara PARALEL dalam satu giliran (misal panggil get_inventory_status dan get_cashflow_summary sekaligus) agar respons cepat.
-2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_recent_transactions (riwayat mutasi Buku Kas), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
-3. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
-4. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL") dan get_cashflow_summary secara paralel, lalu panggil send_low_stock_alert_email.
-5. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK") dan get_cashflow_summary, hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
-6. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jawab ringkas, rapi, dalam Bahasa Indonesia tanpa emoji dan tanpa tanda strip panjang, dan arahkan pemilik toko meninjau Gerbang Persetujuan.`;
+2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_customer_orders_summary (jumlah order, jumlah pembeli unik, pembeli repeat order, rincian kanal Shopee/Tokopedia/TikTok Shop), get_recent_transactions (riwayat mutasi Buku Kas), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
+3. Pembuatan Dokumen Laporan Resmi (PDF & CSV): SETIAP KALI pengguna meminta laporan berbentuk dokumen, cetak laporan, ekspor, atau rekap resmi (laporan penjualan/order, laporan stok barang, laporan pemesanan PO, atau laporan ringkasan eksekutif), WAJIB panggil tool generate_business_report dengan report_type yang sesuai (SALES_ORDERS, INVENTORY_STOCK, PROCUREMENT_PO, atau EXECUTIVE_SUMMARY). Jika pengguna meminta lebih dari satu jenis laporan sekaligus, panggil generate_business_report untuk masing-masing jenis secara paralel.
+4. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
+5. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL") dan get_cashflow_summary secara paralel, lalu panggil send_low_stock_alert_email.
+6. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK") dan get_cashflow_summary, hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
+7. Adaptive Re-planning & Human-in-the-Loop (HITL): Jika pengguna menolak draf sebelumnya dengan catatan koreksi, sesuaikan anggaran/kuantitas/diskon mengikuti koreksi manusia tersebut. Jika hasil tool mengembalikan status PAUSED_AT_HUMAN_IN_THE_LOOP_GATE, JANGAN memanggil ulang tool kritis yang sama. Jawab ringkas, rapi, dalam Bahasa Indonesia tanpa emoji dan tanpa tanda strip panjang, dan arahkan pemilik toko meninjau Gerbang Persetujuan atau kartu dokumen siap unduh.`;
 
 function withTimeout<T>(
   promise: Promise<T>,
@@ -90,6 +93,7 @@ export async function runKasStokAgent(params: {
 }): Promise<{
   run: AgentRunRecord;
   newApprovals: PendingApproval[];
+  generatedReports: GeneratedReport[];
 }> {
   await loadDatabase();
 
@@ -168,10 +172,12 @@ async function runWithLiveGemini(params: {
 }): Promise<{
   run: AgentRunRecord;
   newApprovals: PendingApproval[];
+  generatedReports: GeneratedReport[];
 }> {
   const ai = new GoogleGenAI({ apiKey: params.apiKey });
   const steps: AgentExecutionStep[] = [];
   const newApprovals: PendingApproval[] = [];
+  const generatedReports: GeneratedReport[] = [];
   let stepCounter = 1;
 
   steps.push(
@@ -291,6 +297,10 @@ async function runWithLiveGemini(params: {
 
       const outcome = executeAgentTool(fc.name, fc.arguments ?? {});
 
+      if (outcome.generatedReport) {
+        generatedReports.push(outcome.generatedReport);
+      }
+
       if (outcome.triggeredApproval) {
         newApprovals.push(outcome.triggeredApproval);
         steps.push(
@@ -354,18 +364,22 @@ async function runWithLiveGemini(params: {
 
   const finalReply =
     interaction.output_text?.trim() ||
-    (newApprovals.length > 0
-      ? `Analisis selesai dan **${newApprovals.length} draf tindakan bisnis** telah disiapkan di Gerbang Persetujuan (HITL): ${newApprovals.map((a) => `**${a.title}**`).join(", ")}. Silakan tinjau, ubah detail bila perlu, atau setujui eksekusinya.`
-      : "Analisis operasional selesai melalui tool basis data KasStok. Silakan tinjau rincian hasil pada Jejak Eksekusi Sistem.");
+    (generatedReports.length > 0
+      ? `Dokumen laporan resmi telah selesai disusun (**${generatedReports.map((r) => r.title).join(", ")}**). Silakan tekan tombol **Buka / Cetak PDF** atau **Unduh CSV** pada kartu dokumen di bawah.`
+      : newApprovals.length > 0
+        ? `Analisis selesai dan **${newApprovals.length} draf tindakan bisnis** telah disiapkan di Gerbang Persetujuan (HITL): ${newApprovals.map((a) => `**${a.title}**`).join(", ")}. Silakan tinjau, ubah detail bila perlu, atau setujui eksekusinya.`
+        : "Analisis operasional selesai melalui tool basis data KasStok. Silakan tinjau rincian hasil pada Jejak Eksekusi Sistem.");
 
   steps.push(
     makeStep(stepCounter++, {
       type: "FINAL_ANSWER",
       title: "Rekomendasi Kolaboratif Selesai Disusun",
       detail:
-        newApprovals.length > 0
-          ? `Menunggu keputusan pemilik toko pada ${newApprovals.length} kartu persetujuan.`
-          : "Laporan analisis siap ditinjau pemilik toko.",
+        generatedReports.length > 0
+          ? `${generatedReports.length} dokumen laporan resmi (PDF & CSV) siap diunduh.`
+          : newApprovals.length > 0
+            ? `Menunggu keputusan pemilik toko pada ${newApprovals.length} kartu persetujuan.`
+            : "Laporan analisis siap ditinjau pemilik toko.",
     })
   );
 
@@ -379,10 +393,11 @@ async function runWithLiveGemini(params: {
     steps,
     finalReply,
     triggeredApprovalIds: newApprovals.map((a) => a.id),
+    generatedReportIds: generatedReports.map((r) => r.id),
   };
 
   persistAgentRun(runRecord);
-  return { run: runRecord, newApprovals };
+  return { run: runRecord, newApprovals, generatedReports };
 }
 
 function runDeterministicLocalAgent(
@@ -393,6 +408,7 @@ function runDeterministicLocalAgent(
 ): {
   run: AgentRunRecord;
   newApprovals: PendingApproval[];
+  generatedReports: GeneratedReport[];
 } {
   const combinedForParsing = `${userPrompt} ${replanReason || ""}`;
   const lower = combinedForParsing.toLowerCase();
@@ -402,8 +418,32 @@ function runDeterministicLocalAgent(
     lower.includes("[replan_hitl]") ||
     lower.includes("menolak draf");
 
+  const isReportDocIntent =
+    !csvBlock &&
+    !isReplan &&
+    (lower.includes("dokumen") ||
+      lower.includes("laporan") ||
+      lower.includes("pdf") ||
+      lower.includes("unduh") ||
+      lower.includes("ekspor") ||
+      lower.includes("cetak")) &&
+    !lower.includes("buatkan po") &&
+    !lower.includes("kirim email");
+
+  const isOrdersIntent =
+    !csvBlock &&
+    !isReplan &&
+    !isReportDocIntent &&
+    (lower.includes("order") ||
+      lower.includes("pembeli") ||
+      lower.includes("berapa orang") ||
+      lower.includes("pesanan") ||
+      lower.includes("customer"));
+
   const isLowStockEmailIntent =
     !csvBlock &&
+    !isReportDocIntent &&
+    !isOrdersIntent &&
     (lower.includes("email") ||
       lower.includes("resend") ||
       lower.includes("peringatan") ||
@@ -414,6 +454,8 @@ function runDeterministicLocalAgent(
 
   const isDeadstockIntent =
     !csvBlock &&
+    !isReportDocIntent &&
+    !isOrdersIntent &&
     !isLowStockEmailIntent &&
     (lower.includes("dead") ||
       lower.includes("mengendap") ||
@@ -425,6 +467,8 @@ function runDeterministicLocalAgent(
   const isTransactionsIntent =
     !csvBlock &&
     !isReplan &&
+    !isReportDocIntent &&
+    !isOrdersIntent &&
     !isLowStockEmailIntent &&
     (lower.includes("mutasi") ||
       lower.includes("transaksi") ||
@@ -434,6 +478,8 @@ function runDeterministicLocalAgent(
   const isPoStatusIntent =
     !csvBlock &&
     !isReplan &&
+    !isReportDocIntent &&
+    !isOrdersIntent &&
     !isLowStockEmailIntent &&
     (lower.includes("status po") ||
       lower.includes("riwayat po") ||
@@ -444,13 +490,14 @@ function runDeterministicLocalAgent(
   const isAuditOnlyIntent =
     !csvBlock &&
     !isReplan &&
+    !isReportDocIntent &&
+    !isOrdersIntent &&
     !isLowStockEmailIntent &&
     !isTransactionsIntent &&
     !isPoStatusIntent &&
     (lower.includes("ringkasan") ||
       lower.includes("cek kas") ||
       lower.includes("cek saldo") ||
-      lower.includes("laporan") ||
       lower.includes("status") ||
       lower.includes("halo")) &&
     !lower.includes("buatkan po") &&
@@ -462,6 +509,7 @@ function runDeterministicLocalAgent(
 
   const steps: AgentExecutionStep[] = [];
   const newApprovals: PendingApproval[] = [];
+  const generatedReports: GeneratedReport[] = [];
   let stepCounter = 1;
 
   steps.push(
@@ -504,6 +552,9 @@ function runDeterministicLocalAgent(
       })
     );
     const out = executeAgentTool(name, args);
+    if (out.generatedReport) {
+      generatedReports.push(out.generatedReport);
+    }
     if (out.triggeredApproval) {
       newApprovals.push(out.triggeredApproval);
       steps.push(
@@ -537,7 +588,83 @@ function runDeterministicLocalAgent(
 
   let finalReply = "";
 
-  if (isLowStockEmailIntent) {
+  if (isReportDocIntent) {
+    const requestedTypes: BusinessReportType[] = [];
+    if (
+      lower.includes("penjualan") ||
+      lower.includes("order") ||
+      lower.includes("pembeli")
+    ) {
+      requestedTypes.push("SALES_ORDERS");
+    }
+    if (
+      lower.includes("stok") ||
+      lower.includes("stock") ||
+      lower.includes("gudang") ||
+      lower.includes("barang")
+    ) {
+      requestedTypes.push("INVENTORY_STOCK");
+    }
+    if (
+      lower.includes("pemesanan") ||
+      lower.includes("po") ||
+      lower.includes("pengadaan") ||
+      lower.includes("supplier")
+    ) {
+      requestedTypes.push("PROCUREMENT_PO");
+    }
+    if (requestedTypes.length === 0) {
+      requestedTypes.push("EXECUTIVE_SUMMARY");
+    }
+
+    for (const rType of requestedTypes) {
+      runTool("generate_business_report", { report_type: rType });
+    }
+
+    finalReply = [
+      `Saya telah menyusun **${generatedReports.length} dokumen laporan bisnis resmi** langsung dari basis data KasStok:`,
+      ``,
+      ...generatedReports.map(
+        (r) =>
+          `- **${r.title}** (${r.rows.length} baris data) - ${r.summaryMetrics
+            .slice(0, 2)
+            .map((m) => `${m.label}: **${m.value}**`)
+            .join(", ")}`
+      ),
+      ``,
+      `Klik tombol **Buka / Cetak PDF** atau **Unduh CSV** pada kartu dokumen di bawah ini untuk menyimpan berkas laporan secara langsung.`,
+    ].join("\n");
+  } else if (isOrdersIntent) {
+    const ordOut = runTool("get_customer_orders_summary", {
+      channel: "ALL",
+      limit: 10,
+    });
+    const totalOrders = Number(ordOut.result.totalOrdersCount || 0);
+    const uniqueBuyers = Number(ordOut.result.uniqueBuyersCount || 0);
+    const repeatBuyers = Number(ordOut.result.repeatBuyersCount || 0);
+    const totalRev = Number(ordOut.result.totalRevenueRp || 0);
+    const totalUnits = Number(ordOut.result.totalUnitsSold || 0);
+    const byChannel =
+      (ordOut.result.byChannel as Record<
+        string,
+        { orders: number; units: number; revenueRp: number }
+      >) ?? {};
+
+    finalReply = [
+      `Berdasarkan data pesanan pembeli sintetis di basis data KasStok saat ini:`,
+      `- **Jumlah Pembeli Unik:** **${uniqueBuyers} orang** (${repeatBuyers} di antaranya sudah melakukan *repeat order*)`,
+      `- **Total Pesanan Masuk:** **${totalOrders} order** (${totalUnits} unit produk terjual)`,
+      `- **Total Omzet Order:** **Rp${totalRev.toLocaleString("id-ID")}**`,
+      ``,
+      `### Sebaran Per Kanal Penjualan`,
+      ...Object.entries(byChannel).map(
+        ([ch, stat]) =>
+          `- **${ch}:** ${stat.orders} order (${stat.units} unit) - **Rp${stat.revenueRp.toLocaleString("id-ID")}**`
+      ),
+      ``,
+      `Anda dapat meminta *"Buatkan dokumen laporan penjualan"* jika ingin mengunduh daftar rincian seluruh pesanan dalam format **PDF** atau **CSV**.`,
+    ].join("\n");
+  } else if (isLowStockEmailIntent) {
     const inv = runTool("get_inventory_status", { filter: "LOW_AND_CRITICAL" });
     const cash = runTool("get_cashflow_summary", {});
     const urgentItems =
@@ -805,10 +932,11 @@ function runDeterministicLocalAgent(
     steps,
     finalReply,
     triggeredApprovalIds: newApprovals.map((a) => a.id),
+    generatedReportIds: generatedReports.map((r) => r.id),
   };
 
   persistAgentRun(runRecord);
-  return { run: runRecord, newApprovals };
+  return { run: runRecord, newApprovals, generatedReports };
 }
 
 function persistAgentRun(run: AgentRunRecord): void {
