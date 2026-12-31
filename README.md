@@ -100,9 +100,9 @@ SUPABASE_SERVICE_ROLE_KEY=
 ## Usage Example
 
 1. Buka **KasStok** di `https://kasstok-techleague.vercel.app` atau `http://localhost:3000` (langsung masuk ke sesi demo `Pemilik Toko (Demo)` tanpa hambatan login).
-2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh CSV** -> klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional -> klik **Bukukan ke Buku Kas & Kurangi Stok**, lalu coba fitur pencarian transaksi.
-3. Buka menu **Gudang & Etalase SKU** untuk melihat grafik distribusi kesehatan stok, mencoba kotak pencarian, tombol **Edit** detail produk, **Jual / Stok**, serta **Etalase Toko**.
-4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (atau buka menu **Ringkasan & Agen AI**), lalu coba tanyakan **"Berapa orang yang sudah melakukan order?"**, **"Buatkan dokumen laporan penjualan & stok"** (langsung menghasilkan kartu unduh **PDF & CSV**), atau jalankan **"Audit stok kritis & siapkan PO aman kas"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
+2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh Data** (atau unggah berkas **Excel `.xlsx`** / `.csv`) -> klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional -> klik **Bukukan ke Buku Kas & Kurangi Stok**, lalu coba ekspor ke **Excel (`.xlsx`)** / **Word (`.docx`)**.
+3. Klik **`Catat Penjualan`** di header atas (atau buka menu **Gudang & Etalase SKU**) untuk mencoba pencatatan pembeli baru, filter kategori & pengurutan, tombol **Edit** detail produk, serta **Etalase Toko**.
+4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (tersinkron otomatis dengan menu utama + tombol **Riwayat**), lalu coba tanyakan **"Berapa orang yang sudah melakukan order?"**, **"Buatkan dokumen laporan penjualan & stok"** (langsung menghasilkan kartu unduh **PDF, Excel `.xlsx`, & Word `.docx`**), atau jalankan **"Audit stok kritis & siapkan PO aman kas"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
 5. Pada kolom **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail**, coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** -> unduh **PDF Purchase Order** dan periksa riwayat di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
 
 ---

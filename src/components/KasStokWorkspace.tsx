@@ -947,12 +947,12 @@ export function KasStokWorkspace({
     CASHFLOW: {
       title: "Buku Kas & Rekap Harian",
       subtitle:
-        "Unggah CSV penjualan harian untuk kalkulasi Omzet, HPP, Laba Kotor, dan kelola seluruh mutasi kas toko.",
+        "Unggah Excel (.xlsx) atau CSV harian, hitung laba kotor, dan kelola mutasi kas.",
     },
     INVENTORY: {
       title: "Gudang & Etalase Katalog",
       subtitle:
-        "Tambah barang baru, catat penjualan harian (pemicu peringatan stok menipis ke Agen AI), dan pratinjau katalog toko.",
+        "Kelola katalog SKU, catat penjualan harian, dan pratinjau etalase toko.",
     },
     PROCUREMENT: {
       title: "Pengadaan PO, Pemasok & Log Email",
@@ -1325,17 +1325,17 @@ export function KasStokWorkspace({
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="hidden border-b border-slate-300/80 bg-white px-6 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] lg:block xl:px-8">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900">
                 {pageMeta[activeTab].title}
               </h1>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 truncate text-xs text-slate-500">
                 {pageMeta[activeTab].subtitle}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowQuickSale(true)}
@@ -1706,10 +1706,9 @@ export function KasStokWorkspace({
                       />
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2">
                         <span className="text-[11px] text-slate-500">
-                          12 Tools Aktif: Gudang, Kas, Order Pembeli, Dokumen
-                          PDF/Excel/Word, PO &amp; Resend
+                          12 Tools: Gudang, Kas, Order, PDF/Excel/Word, PO &amp; Resend
                         </span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex shrink-0 items-center gap-1.5">
                           {promptInput.trim().length > 0 && (
                             <button
                               type="button"
