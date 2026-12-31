@@ -675,6 +675,74 @@ export async function createSupplierInStore(input: {
   return { supplier, db };
 }
 
+export async function updateSupplierInStore(input: {
+  supplierId: string;
+  name?: string;
+  city?: string;
+  email?: string;
+  leadTimeDays?: number;
+  paymentTerms?: string;
+}): Promise<{ supplier: Supplier; db: KasStokDatabase }> {
+  await loadDatabase();
+  const db = getDatabase();
+  const sup = db.suppliers.find((s) => s.id === input.supplierId);
+  if (!sup) {
+    throw new Error("Mitra pemasok tidak ditemukan.");
+  }
+
+  if (input.name?.trim()) sup.name = input.name.trim();
+  if (input.city?.trim()) sup.city = input.city.trim();
+  if (input.email?.trim()) {
+    if (!input.email.includes("@")) {
+      throw new Error("Alamat email pemasok tidak valid.");
+    }
+    sup.email = input.email.trim();
+  }
+  if (typeof input.leadTimeDays === "number" && !Number.isNaN(input.leadTimeDays)) {
+    sup.leadTimeDays = Math.min(30, Math.max(1, Math.round(input.leadTimeDays)));
+  }
+  if (input.paymentTerms?.trim()) sup.paymentTerms = input.paymentTerms.trim();
+
+  appendAuditLog({
+    actor: "HUMAN_OWNER",
+    actorLabel: db.store.ownerName,
+    eventType: "SUPPLIER_EDITED",
+    summary: `Memperbarui data pemasok B2B: ${sup.name} (${sup.city})`,
+    details: `Email PO: ${sup.email} | Lead time: ${sup.leadTimeDays} hari | Syarat: ${sup.paymentTerms}`,
+    badge: "SAFE",
+  });
+
+  saveDatabase(db);
+  await flushDatabaseToCloud();
+  return { supplier: sup, db };
+}
+
+export async function deleteSupplierFromStore(
+  supplierId: string
+): Promise<KasStokDatabase> {
+  await loadDatabase();
+  const db = getDatabase();
+  if (db.suppliers.length <= 1) {
+    throw new Error("Minimal harus ada 1 mitra pemasok aktif di sistem.");
+  }
+  const target = db.suppliers.find((s) => s.id === supplierId);
+  if (!target) {
+    throw new Error("Mitra pemasok tidak ditemukan.");
+  }
+  db.suppliers = db.suppliers.filter((s) => s.id !== supplierId);
+  appendAuditLog({
+    actor: "HUMAN_OWNER",
+    actorLabel: db.store.ownerName,
+    eventType: "SUPPLIER_DELETED",
+    summary: `Menghapus mitra pemasok B2B: ${target.name}`,
+    details: `Email: ${target.email} dihapus oleh pemilik toko.`,
+    badge: "SAFE",
+  });
+  saveDatabase(db);
+  await flushDatabaseToCloud();
+  return db;
+}
+
 export async function recordManualCashTransaction(input: {
   type: "IN" | "OUT";
   category: string;

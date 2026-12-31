@@ -28,7 +28,7 @@ import {
   StoreProfile,
 } from "@/types/kasstok";
 import {
-  downloadBusinessReportCsv,
+  downloadBusinessReportOffice,
   openPrintableBusinessReport,
 } from "@/lib/report-export";
 
@@ -62,7 +62,7 @@ interface FloatingAgentChatProps {
 
 const STARTER_CHIPS = [
   "Berapa orang yang sudah melakukan order?",
-  "Buatkan dokumen laporan penjualan & stok",
+  "Buatkan dokumen laporan penjualan (PDF/Excel/Word)",
   "Audit stok kritis & siapkan PO aman kas",
   "Buatkan dokumen laporan pemesanan (PO)",
 ];
@@ -237,6 +237,26 @@ export function FloatingAgentChat({
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>(
     {}
   );
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  const handleChatOfficeExport = async (
+    rep: GeneratedReport,
+    format: "xlsx" | "docx"
+  ) => {
+    const key = `${rep.id}-${format}`;
+    setExportingKey(key);
+    try {
+      await downloadBusinessReportOffice(rep, format);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : `Gagal mengunduh berkas ${format.toUpperCase()}.`
+      );
+    } finally {
+      setExportingKey(null);
+    }
+  };
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -255,7 +275,7 @@ export function FloatingAgentChat({
       role: "assistant",
       timestamp: agentRuns[agentRuns.length - 1]?.createdAt || new Date().toISOString(),
       content:
-        "Halo! Saya **KasStok AI**. Percakapan ini **tersinkron penuh** dengan menu utama **Agen AI Operasional**.\n\nTanyakan jumlah pembeli/order, kondisi kas, stok gudang, atau minta **Dokumen Laporan PDF & CSV** serta draf pengadaan (HITL).",
+        "Halo! Saya **KasStok AI**. Percakapan ini **tersinkron penuh** dengan menu utama **Agen AI Operasional**.\n\nTanyakan jumlah pembeli/order, kondisi kas, stok gudang, atau minta **Dokumen Laporan PDF, Excel (.xlsx) & Word (.docx)** serta draf pengadaan (HITL).",
     };
 
     const visibleRuns = [...agentRuns]
@@ -453,7 +473,7 @@ export function FloatingAgentChat({
                   </span>
                 </div>
                 <p className="mt-0.5 truncate text-[10px] text-slate-300">
-                  Sinkron Menu Utama &bull; 12 Tools &amp; Laporan PDF
+                  Sinkron Utama &bull; 12 Tools &bull; PDF/Excel/Word
                 </p>
               </div>
             </div>
@@ -665,31 +685,47 @@ export function FloatingAgentChat({
                                       {rep.title}
                                     </div>
                                     <div className="mt-0.5 text-[10.5px] text-slate-600">
-                                      {rep.rows.length} baris &bull; Siap cetak
-                                      PDF &amp; CSV
+                                      {rep.rows.length} baris &bull; Siap PDF,
+                                      Excel &amp; Word
                                     </div>
                                   </div>
                                 </div>
-                                <div className="mt-2 grid grid-cols-2 gap-1.5">
+                                <div className="mt-2 grid grid-cols-3 gap-1.5">
                                   <button
                                     type="button"
                                     onClick={() =>
                                       openPrintableBusinessReport(rep, store)
                                     }
-                                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-blue-700"
+                                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-2 py-1.5 text-[10.5px] font-bold text-white transition hover:bg-blue-700"
                                   >
                                     <Printer className="h-3 w-3" />
-                                    Cetak PDF
+                                    PDF
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={exportingKey !== null}
                                     onClick={() =>
-                                      downloadBusinessReportCsv(rep)
+                                      handleChatOfficeExport(rep, "xlsx")
                                     }
-                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1.5 text-[10.5px] font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
                                   >
                                     <Download className="h-3 w-3" />
-                                    Unduh CSV
+                                    {exportingKey === `${rep.id}-xlsx`
+                                      ? "..."
+                                      : "Excel"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={exportingKey !== null}
+                                    onClick={() =>
+                                      handleChatOfficeExport(rep, "docx")
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-1.5 text-[10.5px] font-bold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-50"
+                                  >
+                                    <FileText className="h-3 w-3" />
+                                    {exportingKey === `${rep.id}-docx`
+                                      ? "..."
+                                      : "Word"}
                                   </button>
                                 </div>
                               </div>

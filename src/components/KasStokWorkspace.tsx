@@ -42,6 +42,7 @@ import {
   KasStokDatabase,
   Product,
   PurchaseOrder,
+  Supplier,
 } from "@/types/kasstok";
 import { ApprovalGateCard } from "./ApprovalGateCard";
 import { CashflowRecapPanel } from "./CashflowRecapPanel";
@@ -52,12 +53,17 @@ import {
   AddProductModal,
   AddSupplierModal,
   EditProductModal,
+  EditSupplierModal,
+  QuickSaleModal,
   StockActionModal,
 } from "./OperationsModals";
 import { formatRp, openPrintablePurchaseOrder } from "@/lib/pdf-po";
 import {
   downloadBusinessReportCsv,
+  downloadBusinessReportOffice,
+  downloadTableOffice,
   openPrintableBusinessReport,
+  parseSpreadsheetFile,
 } from "@/lib/report-export";
 
 interface KasStokWorkspaceProps {
@@ -92,10 +98,10 @@ const QUICK_SCENARIOS = [
       "Cek barang yang stoknya kritis minggu ini, sesuaikan dengan batas aman saldo kas toko, bandingkan harga grosir supplier terbaik, lalu siapkan draf Purchase Order.",
   },
   {
-    title: "Buat dokumen laporan penjualan & stok (PDF/CSV)",
-    hint: "Hasilkan berkas laporan resmi siap cetak PDF & unduh CSV",
+    title: "Buat dokumen laporan penjualan & stok (PDF/Excel/Word)",
+    hint: "Hasilkan berkas resmi siap cetak PDF, Excel (.xlsx) & Word (.docx)",
     prompt:
-      "Buatkan dokumen laporan penjualan dan laporan stok barang lengkap siap cetak PDF dan CSV dari data terbaru toko.",
+      "Buatkan dokumen laporan penjualan dan laporan stok barang lengkap siap unduh dalam format PDF, Excel (.xlsx), dan Word (.docx) dari data terbaru toko.",
   },
   {
     title: "Cek jumlah pembeli & sebaran order",
@@ -175,18 +181,27 @@ export function KasStokWorkspace({
 
   // Modals
   const [showAddProduct, setShowAddProduct] = useState(false);
+  const [showQuickSale, setShowQuickSale] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [stockModalProduct, setStockModalProduct] = useState<Product | null>(
     null
   );
   const [showAddSupplier, setShowAddSupplier] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
   const [showAddCash, setShowAddCash] = useState(false);
   const [showAllOrders, setShowAllOrders] = useState(false);
+  const [exportingOfficeKey, setExportingOfficeKey] = useState<string | null>(
+    null
+  );
 
   // Inventory filters
   const [invFilter, setInvFilter] = useState<
     "ALL" | "URGENT" | "DEAD_STOCK" | "HEALTHY"
   >("ALL");
+  const [invCategory, setInvCategory] = useState<string>("ALL");
+  const [invSort, setInvSort] = useState<
+    "DEFAULT" | "STOCK_ASC" | "PRICE_DESC" | "VELOCITY_DESC"
+  >("DEFAULT");
   const [invSearch, setInvSearch] = useState("");
   const [invViewMode, setInvViewMode] = useState<"TABLE" | "STOREFRONT">(
     "TABLE"
@@ -319,12 +334,62 @@ export function KasStokWorkspace({
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const trimmed = text.trim().slice(0, 3500);
-    const composed = `Analisis berkas CSV penjualan harian berikut (${file.name}), cek SKU mana yang stoknya menjadi kritis, sesuaikan dengan batas aman kas, lalu siapkan draf PO:\n\`\`\`csv\n${trimmed}\n\`\`\``;
-    setPromptInput(composed);
-    e.target.value = "";
-    await handleRunAgent(composed);
+    setErrorMessage(null);
+    try {
+      const parsed = await parseSpreadsheetFile(file);
+      const trimmed = parsed.csvText.trim().slice(0, 3500);
+      const composed = `Analisis berkas ${parsed.sourceFormat.toUpperCase()} penjualan harian berikut (${parsed.fileName}), cek SKU mana yang stoknya menjadi kritis, sesuaikan dengan batas aman kas, lalu siapkan draf PO:\n\`\`\`csv\n${trimmed}\n\`\`\``;
+      setPromptInput(composed);
+      e.target.value = "";
+      await handleRunAgent(composed);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : "Gagal membaca berkas Excel (.xlsx) atau CSV."
+      );
+      e.target.value = "";
+    }
+  };
+
+  const handleExportOfficeReport = async (
+    rep: GeneratedReport,
+    format: "xlsx" | "docx"
+  ) => {
+    const key = `${rep.id}-${format}`;
+    setErrorMessage(null);
+    setExportingOfficeKey(key);
+    try {
+      await downloadBusinessReportOffice(rep, format);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : `Gagal mengunduh berkas ${format.toUpperCase()}.`
+      );
+    } finally {
+      setExportingOfficeKey(null);
+    }
+  };
+
+  const handleExportOfficeTable = async (
+    source: "INVENTORY" | "CASHFLOW" | "ORDERS" | "AUDIT",
+    format: "xlsx" | "docx"
+  ) => {
+    const key = `${source}-${format}`;
+    setErrorMessage(null);
+    setExportingOfficeKey(key);
+    try {
+      await downloadTableOffice(source, format);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : `Gagal mengekspor data ${format.toUpperCase()}.`
+      );
+    } finally {
+      setExportingOfficeKey(null);
+    }
   };
 
   const handleLoadSampleCsv = async () => {
@@ -537,6 +602,59 @@ export function KasStokWorkspace({
     }
   };
 
+  const handleEditSupplier = async (data: {
+    supplierId: string;
+    name: string;
+    city: string;
+    email: string;
+    leadTimeDays: number;
+    paymentTerms: string;
+  }) => {
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/suppliers", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal memperbarui data pemasok.");
+        return;
+      }
+      setDb(out.db);
+      setBannerMessage(
+        `Data pemasok "${out.supplier.name}" berhasil diperbarui.`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat mengedit pemasok."
+      );
+    }
+  };
+
+  const handleDeleteSupplier = async (sup: Supplier) => {
+    if (!confirm(`Hapus mitra pemasok "${sup.name}"?`)) return;
+    setErrorMessage(null);
+    try {
+      const res = await fetch(
+        `/api/suppliers?id=${encodeURIComponent(sup.id)}`,
+        { method: "DELETE" }
+      );
+      const out = await res.json();
+      if (!res.ok) {
+        setErrorMessage(out.error || "Gagal menghapus pemasok.");
+        return;
+      }
+      setDb(out.db);
+      setBannerMessage(`Mitra pemasok "${sup.name}" berhasil dihapus.`);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal menghubungi server saat menghapus pemasok."
+      );
+    }
+  };
+
   const handleAddCash = async (data: {
     type: "IN" | "OUT";
     category: string;
@@ -741,7 +859,7 @@ export function KasStokWorkspace({
       setLastCreatedPo(null);
       setLastGeneratedReport(data.report);
       setBannerMessage(
-        `Dokumen "${data.report.title}" (${data.report.rows.length} baris) selesai disusun dan siap dicetak PDF atau diunduh CSV.`
+        `Dokumen "${data.report.title}" (${data.report.rows.length} baris) selesai disusun dan siap diunduh dalam format PDF, Excel (.xlsx), atau Word (.docx).`
       );
     } catch (err) {
       setErrorMessage(
@@ -783,27 +901,42 @@ export function KasStokWorkspace({
     }
   };
 
-  const filteredProducts = db.products.filter((p) => {
-    const q = invSearch.trim().toLowerCase();
-    if (
-      q &&
-      !p.name.toLowerCase().includes(q) &&
-      !p.sku.toLowerCase().includes(q) &&
-      !p.category.toLowerCase().includes(q)
-    ) {
-      return false;
-    }
-    if (invFilter === "URGENT") {
-      return p.status === "CRITICAL_LOW" || p.status === "LOW";
-    }
-    if (invFilter === "DEAD_STOCK") {
-      return p.status === "DEAD_STOCK";
-    }
-    if (invFilter === "HEALTHY") {
-      return p.status === "HEALTHY";
-    }
-    return true;
-  });
+  const productCategories = Array.from(
+    new Set(db.products.map((p) => p.category))
+  ).sort();
+
+  const filteredProducts = db.products
+    .filter((p) => {
+      const q = invSearch.trim().toLowerCase();
+      if (
+        q &&
+        !p.name.toLowerCase().includes(q) &&
+        !p.sku.toLowerCase().includes(q) &&
+        !p.category.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      if (invCategory !== "ALL" && p.category !== invCategory) {
+        return false;
+      }
+      if (invFilter === "URGENT") {
+        return p.status === "CRITICAL_LOW" || p.status === "LOW";
+      }
+      if (invFilter === "DEAD_STOCK") {
+        return p.status === "DEAD_STOCK";
+      }
+      if (invFilter === "HEALTHY") {
+        return p.status === "HEALTHY";
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (invSort === "STOCK_ASC") return a.currentStock - b.currentStock;
+      if (invSort === "PRICE_DESC") return b.sellingPriceRp - a.sellingPriceRp;
+      if (invSort === "VELOCITY_DESC")
+        return b.dailySalesVelocity - a.dailySalesVelocity;
+      return 0;
+    });
 
   const pageMeta: Record<ActiveTab, { title: string; subtitle: string }> = {
     COMMAND_CENTER: {
@@ -1074,6 +1207,13 @@ export function KasStokWorkspace({
   return (
     <div className="flex min-h-screen flex-col bg-[#EEF2F7] lg:flex-row">
       {/* Modals */}
+      {showQuickSale && (
+        <QuickSaleModal
+          products={db.products}
+          onClose={() => setShowQuickSale(false)}
+          onSubmit={handleStockUpdate}
+        />
+      )}
       {showAddProduct && (
         <AddProductModal
           suppliers={db.suppliers}
@@ -1099,6 +1239,13 @@ export function KasStokWorkspace({
         <AddSupplierModal
           onClose={() => setShowAddSupplier(false)}
           onSubmit={handleAddSupplier}
+        />
+      )}
+      {editingSupplier && (
+        <EditSupplierModal
+          supplier={editingSupplier}
+          onClose={() => setEditingSupplier(null)}
+          onSubmit={handleEditSupplier}
         />
       )}
       {showAddCash && (
@@ -1137,14 +1284,14 @@ export function KasStokWorkspace({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setShowAddProduct(true)}
+            onClick={() => setShowQuickSale(true)}
             className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-2xs active:scale-95"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Barang</span>
+            <ShoppingBag className="h-3.5 w-3.5" />
+            <span>Jual</span>
           </button>
           <button
             type="button"
@@ -1189,6 +1336,15 @@ export function KasStokWorkspace({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQuickSale(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
+              >
+                <ShoppingBag className="h-3.5 w-3.5" />
+                Catat Penjualan
+              </button>
+
               <button
                 type="button"
                 onClick={() => setShowAddProduct(true)}
@@ -1315,17 +1471,29 @@ export function KasStokWorkspace({
                       className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
                     >
                       <Printer className="h-3.5 w-3.5" />
-                      Buka / Cetak PDF
+                      PDF
                     </button>
                     <button
                       type="button"
+                      disabled={exportingOfficeKey !== null}
                       onClick={() =>
-                        downloadBusinessReportCsv(lastGeneratedReport)
+                        handleExportOfficeReport(lastGeneratedReport, "xlsx")
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      Unduh CSV
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Excel (.xlsx)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingOfficeKey !== null}
+                      onClick={() =>
+                        handleExportOfficeReport(lastGeneratedReport, "docx")
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      Word (.docx)
                     </button>
                   </>
                 )}
@@ -1468,8 +1636,8 @@ export function KasStokWorkspace({
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-500">
-                        Ketik instruksi bisnis, minta dokumen laporan PDF/CSV,
-                        atau unggah CSV - agen mengeksekusi 12 tools otonom.
+                        Ketik instruksi bisnis, minta dokumen laporan PDF/Excel/Word,
+                        atau unggah Excel (.xlsx) / CSV - agen mengeksekusi 12 tools otonom.
                       </p>
                     </div>
 
@@ -1477,7 +1645,7 @@ export function KasStokWorkspace({
                       <input
                         ref={fileInputRef}
                         type="file"
-                        accept=".csv,.txt"
+                        accept=".xlsx,.csv,.txt"
                         onChange={handleCsvFileUpload}
                         className="hidden"
                       />
@@ -1488,7 +1656,7 @@ export function KasStokWorkspace({
                         className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                       >
                         <Upload className="h-3.5 w-3.5 text-slate-500" />
-                        Unggah CSV
+                        Unggah Excel/CSV
                       </button>
                       <button
                         type="button"
@@ -1539,7 +1707,7 @@ export function KasStokWorkspace({
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2">
                         <span className="text-[11px] text-slate-500">
                           12 Tools Aktif: Gudang, Kas, Order Pembeli, Dokumen
-                          PDF/CSV, PO &amp; Resend
+                          PDF/Excel/Word, PO &amp; Resend
                         </span>
                         <div className="flex items-center gap-2">
                           {promptInput.trim().length > 0 && (
@@ -1610,11 +1778,11 @@ export function KasStokWorkspace({
                       <FileText className="h-4 w-4 text-blue-600" />
                       <div>
                         <h3 className="text-sm font-bold text-slate-900">
-                          Pusat Dokumen Laporan Resmi (PDF &amp; CSV)
+                          Pusat Dokumen Laporan Resmi (PDF, Excel &amp; Word)
                         </h3>
                         <p className="text-[11px] text-slate-500">
-                          Susun laporan berbentuk dokumen siap cetak PDF atau
-                          ekspor CSV dalam 1 klik.
+                          Susun laporan berbentuk dokumen siap cetak PDF, Microsoft
+                          Excel (.xlsx), atau Microsoft Word (.docx) dalam 1 klik.
                         </p>
                       </div>
                     </div>
@@ -1695,7 +1863,7 @@ export function KasStokWorkspace({
                                 )}
                               </div>
                             </div>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -1708,10 +1876,35 @@ export function KasStokWorkspace({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => downloadBusinessReportCsv(rep)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                disabled={exportingOfficeKey !== null}
+                                onClick={() =>
+                                  handleExportOfficeReport(rep, "xlsx")
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
                               >
-                                <Download className="h-3 w-3" />
+                                <FileSpreadsheet className="h-3 w-3" />
+                                {exportingOfficeKey === `${rep.id}-xlsx`
+                                  ? "..."
+                                  : "Excel"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={exportingOfficeKey !== null}
+                                onClick={() =>
+                                  handleExportOfficeReport(rep, "docx")
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                {exportingOfficeKey === `${rep.id}-docx`
+                                  ? "..."
+                                  : "Word"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => downloadBusinessReportCsv(rep)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                              >
                                 CSV
                               </button>
                             </div>
@@ -1738,7 +1931,16 @@ export function KasStokWorkspace({
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={exportingOfficeKey !== null}
+                        onClick={() => handleExportOfficeTable("ORDERS", "xlsx")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="h-3 w-3" />
+                        Excel
+                      </button>
                       {db.customerOrders.length > 6 && (
                         <button
                           type="button"
@@ -2109,30 +2311,74 @@ export function KasStokWorkspace({
 
                   <button
                     type="button"
+                    disabled={exportingOfficeKey !== null}
+                    onClick={() => handleExportOfficeTable("INVENTORY", "xlsx")}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    Excel (.xlsx)
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={handleExportInventoryCsv}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    Ekspor CSV
+                    CSV
                   </button>
                 </div>
               </div>
 
               <div className="p-4 sm:p-5">
-              {/* Search Bar + Visual Stock Health Distribution Bar */}
-              <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-                <div className="relative lg:col-span-5">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={invSearch}
-                    onChange={(e) => setInvSearch(e.target.value)}
-                    placeholder="Cari nama produk, SKU, atau kategori..."
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 py-2 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
-                  />
+              {/* Search Bar + Category Filter + Sort + Visual Stock Health Distribution Bar */}
+              <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-12">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:col-span-6">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={invSearch}
+                      onChange={(e) => setInvSearch(e.target.value)}
+                      placeholder="Cari produk atau SKU..."
+                      className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={invCategory}
+                    onChange={(e) => setInvCategory(e.target.value)}
+                    aria-label="Filter kategori produk"
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="ALL">Semua Kategori</option>
+                    {productCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={invSort}
+                    onChange={(e) =>
+                      setInvSort(
+                        e.target.value as
+                          | "DEFAULT"
+                          | "STOCK_ASC"
+                          | "PRICE_DESC"
+                          | "VELOCITY_DESC"
+                      )
+                    }
+                    aria-label="Urutkan produk"
+                    className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+                  >
+                    <option value="DEFAULT">Urutan Default</option>
+                    <option value="STOCK_ASC">Stok Tersedikit</option>
+                    <option value="VELOCITY_DESC">Laju Jual Tercepat</option>
+                    <option value="PRICE_DESC">Harga Tertinggi</option>
+                  </select>
                 </div>
 
-                <div className="flex flex-col justify-center rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2 lg:col-span-7">
+                <div className="flex flex-col justify-center rounded-xl border border-slate-200/80 bg-slate-50/60 px-3.5 py-2 lg:col-span-6">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] font-semibold text-slate-600 tabular-nums">
                     <span>Distribusi Kesehatan Stok ({db.products.length} SKU)</span>
                     <div className="flex flex-wrap items-center gap-3">
@@ -2185,7 +2431,25 @@ export function KasStokWorkspace({
                 </div>
               </div>
 
-              {invViewMode === "TABLE" ? (
+              {filteredProducts.length === 0 ? (
+                <div className="mt-5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center text-xs text-slate-500">
+                  Tidak ada produk di gudang yang cocok dengan filter/pencarian saat ini.
+                  <div className="mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInvSearch("");
+                        setInvCategory("ALL");
+                        setInvFilter("ALL");
+                        setInvSort("DEFAULT");
+                      }}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Reset Filter Gudang
+                    </button>
+                  </div>
+                </div>
+              ) : invViewMode === "TABLE" ? (
                 <>
                   {/* Mobile Card List (Zero Horizontal Scroll Clutter) */}
                   <div className="mt-4 space-y-2.5 md:hidden">
@@ -2666,8 +2930,32 @@ export function KasStokWorkspace({
                             {sup.email}
                           </span>
                         </div>
-                        <div className="mt-1.5 text-[11px] text-slate-600">
-                          {sup.offers.length} SKU katalog &bull; {sup.paymentTerms}
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                          <span>
+                            {sup.offers.length} SKU katalog &bull;{" "}
+                            {sup.paymentTerms}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingSupplier(sup)}
+                              title="Edit data pemasok"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            {db.suppliers.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSupplier(sup)}
+                                title="Hapus pemasok"
+                                className="rounded-lg border border-slate-200 bg-white p-1 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -2895,14 +3183,34 @@ export function KasStokWorkspace({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleExportAuditCsv}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Ekspor CSV
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={exportingOfficeKey !== null}
+                        onClick={() => handleExportOfficeTable("AUDIT", "xlsx")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="h-3.5 w-3.5" />
+                        Excel (.xlsx)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exportingOfficeKey !== null}
+                        onClick={() => handleExportOfficeTable("AUDIT", "docx")}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        Word (.docx)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportAuditCsv}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        CSV
+                      </button>
+                    </div>
                   </div>
 
                   <div className="divide-y divide-slate-100 p-4 sm:p-5">

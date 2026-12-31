@@ -8,6 +8,17 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 export function downloadBusinessReportCsv(report: GeneratedReport): void {
   const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const headerLines = [
@@ -20,18 +31,80 @@ export function downloadBusinessReportCsv(report: GeneratedReport): void {
   ];
   const csv = headerLines.map((row) => row.map(esc).join(",")).join("\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
   const slug = report.reportType.toLowerCase().replace(/_/g, "-");
-  link.setAttribute(
-    "download",
+  triggerBlobDownload(
+    blob,
     `kasstok-laporan-${slug}-${new Date(report.createdAt).toISOString().slice(0, 10)}.csv`
   );
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+}
+
+export async function downloadBusinessReportOffice(
+  report: GeneratedReport,
+  format: "xlsx" | "docx"
+): Promise<void> {
+  const res = await fetch("/api/reports/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, source: "REPORT", report }),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(
+      (errData as { error?: string }).error ||
+        `Gagal mengunduh file ${format.toUpperCase()}.`
+    );
+  }
+  const blob = await res.blob();
+  const slug = report.reportType.toLowerCase().replace(/_/g, "-");
+  const datePart = new Date(report.createdAt).toISOString().slice(0, 10);
+  triggerBlobDownload(blob, `kasstok-laporan-${slug}-${datePart}.${format}`);
+}
+
+export async function downloadTableOffice(
+  source: "INVENTORY" | "CASHFLOW" | "ORDERS" | "AUDIT" | "TEMPLATE_RECAP",
+  format: "xlsx" | "docx" = "xlsx"
+): Promise<void> {
+  const res = await fetch("/api/reports/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, source }),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(
+      (errData as { error?: string }).error ||
+        `Gagal mengekspor ${format.toUpperCase()}.`
+    );
+  }
+  const blob = await res.blob();
+  const datePart = new Date().toISOString().slice(0, 10);
+  const nameMap: Record<typeof source, string> = {
+    INVENTORY: `kasstok-inventori-gudang-${datePart}.${format}`,
+    CASHFLOW: `kasstok-buku-kas-${datePart}.${format}`,
+    ORDERS: `kasstok-pesanan-pembeli-${datePart}.${format}`,
+    AUDIT: `kasstok-audit-log-${datePart}.${format}`,
+    TEMPLATE_RECAP: "kasstok-template-rekap-harian.xlsx",
+  };
+  triggerBlobDownload(blob, nameMap[source]);
+}
+
+export async function parseSpreadsheetFile(file: File): Promise<{
+  csvText: string;
+  fileName: string;
+  rowCount: number;
+  sourceFormat: "xlsx" | "csv";
+}> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch("/api/parse-spreadsheet", {
+    method: "POST",
+    body: fd,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || "Gagal membaca berkas Excel / CSV.");
+  }
+  return data;
 }
 
 export function openPrintableBusinessReport(

@@ -890,3 +890,334 @@ export function AddCashModal({ onClose, onSubmit }: AddCashModalProps) {
     </div>
   );
 }
+
+interface QuickSaleModalProps {
+  products: Product[];
+  onClose: () => void;
+  onSubmit: (data: {
+    productId: string;
+    mode: "RECORD_SALE";
+    quantity: number;
+    channel: string;
+  }) => Promise<void>;
+}
+
+export function QuickSaleModal({
+  products,
+  onClose,
+  onSubmit,
+}: QuickSaleModalProps) {
+  const availableProducts = products.filter((p) => p.currentStock > 0);
+  const [productId, setProductId] = useState(availableProducts[0]?.id || "");
+  const [quantity, setQuantity] = useState(1);
+  const [channel, setChannel] = useState("Shopee Mall UMKM");
+  const [saving, setSaving] = useState(false);
+
+  const selected = availableProducts.find((p) => p.id === productId);
+  const effectiveUnitPrice = selected
+    ? Math.round(
+        selected.sellingPriceRp * (1 - selected.activeDiscountPercent / 100)
+      )
+    : 0;
+  const estTotalRp = effectiveUnitPrice * quantity;
+  const projectedStock = selected
+    ? Math.max(0, selected.currentStock - quantity)
+    : 0;
+  const willDropLow = selected ? projectedStock <= selected.reorderPoint : false;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || quantity < 1) return;
+    setSaving(true);
+    try {
+      await onSubmit({
+        productId: selected.id,
+        mode: "RECORD_SALE",
+        quantity: Math.min(selected.currentStock, quantity),
+        channel,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
+      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Catat Penjualan / Pesanan Pembeli
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Otomatis potong stok, tambah Kas Masuk, dan rekam order pembeli.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700">
+              Pilih Produk yang Dibeli
+            </label>
+            <select
+              value={productId}
+              onChange={(e) => {
+                setProductId(e.target.value);
+                setQuantity(1);
+              }}
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
+            >
+              {availableProducts.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} (Stok {p.currentStock} {p.unit})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Jumlah Beli ({selected?.unit || "pcs"})
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={selected?.currentStock || 1}
+                value={quantity}
+                onChange={(e) =>
+                  setQuantity(
+                    Math.max(
+                      1,
+                      Math.min(
+                        selected?.currentStock || 1,
+                        Number(e.target.value || 1)
+                      )
+                    )
+                  )
+                }
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold tabular-nums focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Kanal Penjualan
+              </label>
+              <select
+                value={channel}
+                onChange={(e) => setChannel(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 focus:border-blue-600 focus:outline-none"
+              >
+                <option>Shopee Mall UMKM</option>
+                <option>Tokopedia</option>
+                <option>TikTok Shop</option>
+                <option>WhatsApp / Kasir Toko</option>
+              </select>
+            </div>
+          </div>
+
+          {selected && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 tabular-nums">
+              <div className="flex items-center justify-between text-[11px] text-slate-600">
+                <span>Harga Satuan ({selected.sku})</span>
+                <span className="font-semibold text-slate-900">
+                  Rp{effectiveUnitPrice.toLocaleString("id-ID")}
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between text-xs font-extrabold text-blue-700">
+                <span>Total Masuk ke Buku Kas</span>
+                <span>+Rp{estTotalRp.toLocaleString("id-ID")}</span>
+              </div>
+              <div className="mt-1.5 border-t border-blue-200/70 pt-1.5 text-[11px] text-slate-600">
+                Sisa stok setelah terjual:{" "}
+                <strong
+                  className={willDropLow ? "text-rose-700" : "text-slate-900"}
+                >
+                  {projectedStock} {selected.unit}
+                </strong>{" "}
+                (min ROP {selected.reorderPoint})
+                {willDropLow && (
+                  <span className="ml-1 font-semibold text-rose-700">
+                    - Memicu peringatan proaktif Agen AI!
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving || !selected}
+              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {saving ? "Mencatat..." : "Simpan Penjualan"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+interface EditSupplierModalProps {
+  supplier: Supplier;
+  onClose: () => void;
+  onSubmit: (data: {
+    supplierId: string;
+    name: string;
+    city: string;
+    email: string;
+    leadTimeDays: number;
+    paymentTerms: string;
+  }) => Promise<void>;
+}
+
+export function EditSupplierModal({
+  supplier,
+  onClose,
+  onSubmit,
+}: EditSupplierModalProps) {
+  const [name, setName] = useState(supplier.name);
+  const [city, setCity] = useState(supplier.city);
+  const [email, setEmail] = useState(supplier.email);
+  const [leadTimeDays, setLeadTimeDays] = useState(supplier.leadTimeDays);
+  const [paymentTerms, setPaymentTerms] = useState(supplier.paymentTerms);
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !email.trim()) return;
+    setSaving(true);
+    try {
+      await onSubmit({
+        supplierId: supplier.id,
+        name,
+        city,
+        email,
+        leadTimeDays,
+        paymentTerms,
+      });
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
+      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Edit Data Mitra Pemasok B2B
+            </h3>
+            <p className="font-mono text-[11px] text-slate-500">
+              {supplier.id}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700">
+              Nama Perusahaan / Pemasok
+            </label>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold text-slate-700">Kota</label>
+              <input
+                required
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700">
+                Estimasi Kirim (Hari)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={leadTimeDays}
+                onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold tabular-nums focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700">
+              Email Penerima PO (Resend)
+            </label>
+            <input
+              required
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700">
+              Syarat Pembayaran
+            </label>
+            <input
+              value={paymentTerms}
+              onChange={(e) => setPaymentTerms(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              {saving ? "Menyimpan..." : "Simpan Perubahan"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

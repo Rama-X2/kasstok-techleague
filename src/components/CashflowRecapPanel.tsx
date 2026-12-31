@@ -16,6 +16,10 @@ import {
 import { DailyRecapSummary } from "@/lib/daily-recap";
 import { formatRp } from "@/lib/pdf-po";
 import {
+  downloadTableOffice,
+  parseSpreadsheetFile,
+} from "@/lib/report-export";
+import {
   CashTransaction,
   KasStokDatabase,
   Product,
@@ -73,6 +77,7 @@ export function CashflowRecapPanel({
   const [preview, setPreview] = useState<DailyRecapSummary | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
   const [isBooking, setIsBooking] = useState(false);
+  const [isExportingOffice, setIsExportingOffice] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const totalInRp = transactions
@@ -128,11 +133,57 @@ export function CashflowRecapPanel({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const content = (await file.text()).trim();
-    setCsvText(content);
-    setCsvLabel(file.name);
-    e.target.value = "";
-    await handleCalculatePreview(content);
+    setLocalError(null);
+    setIsCalculating(true);
+    try {
+      const parsed = await parseSpreadsheetFile(file);
+      setCsvText(parsed.csvText);
+      setCsvLabel(
+        `${parsed.fileName} (${parsed.sourceFormat.toUpperCase()})`
+      );
+      e.target.value = "";
+      await handleCalculatePreview(parsed.csvText);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : "Gagal membaca berkas Excel (.xlsx) / CSV."
+      );
+      setIsCalculating(false);
+      e.target.value = "";
+    }
+  };
+
+  const handleExportCashOffice = async (format: "xlsx" | "docx") => {
+    setLocalError(null);
+    setIsExportingOffice(true);
+    try {
+      await downloadTableOffice("CASHFLOW", format);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : `Gagal mengekspor Buku Kas (${format.toUpperCase()}).`
+      );
+    } finally {
+      setIsExportingOffice(false);
+    }
+  };
+
+  const handleDownloadTemplateXlsx = async () => {
+    setLocalError(null);
+    setIsExportingOffice(true);
+    try {
+      await downloadTableOffice("TEMPLATE_RECAP", "xlsx");
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengunduh template Excel (.xlsx)."
+      );
+    } finally {
+      setIsExportingOffice(false);
+    }
   };
 
   const handleBookRecap = async () => {
@@ -279,12 +330,10 @@ export function CashflowRecapPanel({
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Unggah &amp; Kalkulasi Rekap Penjualan / Kas Harian (CSV)
+              Unggah &amp; Kalkulasi Rekap Penjualan / Kas Harian (Excel .xlsx &amp; CSV)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Unggah rekap harian dari marketplace untuk menghitung Omzet, HPP,
-              Laba Kotor, Biaya Operasional, dan membukukannya ke Kas + Stok +
-              Order.
+              Unggah berkas Microsoft Excel (<code>.xlsx</code>) atau <code>.csv</code> harian dari marketplace untuk menghitung Omzet, HPP, Laba Kotor, Biaya Operasional, lalu bukukan ke Kas + Stok + Order.
             </p>
           </div>
 
@@ -292,7 +341,7 @@ export function CashflowRecapPanel({
             <input
               ref={fileRef}
               type="file"
-              accept=".csv,.txt"
+              accept=".xlsx,.csv,.txt"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -302,7 +351,7 @@ export function CashflowRecapPanel({
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
             >
               <Upload className="h-3.5 w-3.5" />
-              Unggah File CSV
+              Unggah Excel / CSV
             </button>
             <button
               type="button"
@@ -314,7 +363,16 @@ export function CashflowRecapPanel({
               className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
-              Muat Contoh CSV
+              Muat Contoh Data
+            </button>
+            <button
+              type="button"
+              disabled={isExportingOffice}
+              onClick={handleDownloadTemplateXlsx}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Template Excel (.xlsx)
             </button>
             <button
               type="button"
@@ -322,7 +380,7 @@ export function CashflowRecapPanel({
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
-              Unduh Template CSV
+              Template CSV
             </button>
           </div>
         </div>
@@ -367,7 +425,7 @@ export function CashflowRecapPanel({
               <div className="flex h-full min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
                 <Calculator className="mb-2 h-6 w-6 text-slate-400" />
                 <div className="text-xs font-bold text-slate-700">
-                  Klik &ldquo;Hitung Kalkulasi&rdquo; atau &ldquo;Unggah File
+                  Klik &ldquo;Hitung Kalkulasi&rdquo; atau &ldquo;Unggah Excel /
                   CSV&rdquo;
                 </div>
                 <p className="mt-1 max-w-sm text-[11px] text-slate-500">
@@ -553,16 +611,41 @@ export function CashflowRecapPanel({
             </button>
             <button
               type="button"
+              disabled={isExportingOffice}
+              onClick={() => handleExportCashOffice("xlsx")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              disabled={isExportingOffice}
+              onClick={() => handleExportCashOffice("docx")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Word (.docx)
+            </button>
+            <button
+              type="button"
               onClick={onExportCashCsv}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
-              Ekspor CSV Buku Kas
+              CSV
             </button>
           </div>
         </div>
 
         <div className="p-4 sm:p-5">
+          {filteredTx.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+              Tidak ada transaksi kas yang cocok dengan filter atau kata kunci{" "}
+              <strong className="text-slate-700">&ldquo;{txSearch}&rdquo;</strong>.
+            </div>
+          ) : (
+            <>
           {/* Mobile Ledger Cards */}
           <div className="space-y-2.5 md:hidden">
             {filteredTx.map((tx) => (
@@ -659,6 +742,8 @@ export function CashflowRecapPanel({
               </tbody>
             </table>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

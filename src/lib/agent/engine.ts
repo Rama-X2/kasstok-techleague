@@ -24,7 +24,7 @@ const SYSTEM_INSTRUCTION = `Kamu adalah KasStok AI, agen operasional kas harian,
 PRINSIP KERJA WAJIB:
 1. Perencanaan & Efisiensi Paralel: Saat menerima perintah bisnis atau pertanyaan operasional, pecah tugas secara sistematis dan panggil beberapa tools pembacaan independen secara PARALEL dalam satu giliran (misal panggil get_inventory_status dan get_cashflow_summary sekaligus) agar respons cepat.
 2. Jangan Mengarang Data: Selalu panggil tools baca basis data terlebih dahulu sesuai konteks - get_inventory_status (stok & SKU), get_cashflow_summary (saldo kas & guardrail), get_customer_orders_summary (jumlah order, jumlah pembeli unik, pembeli repeat order, rincian kanal Shopee/Tokopedia/TikTok Shop), get_recent_transactions (riwayat mutasi Buku Kas), get_purchase_orders_and_emails (status PO, riwayat Email Resend, dan antrean HITL), atau analyze_sales_csv_report (jika ada blok CSV).
-3. Pembuatan Dokumen Laporan Resmi (PDF & CSV): SETIAP KALI pengguna meminta laporan berbentuk dokumen, cetak laporan, ekspor, atau rekap resmi (laporan penjualan/order, laporan stok barang, laporan pemesanan PO, atau laporan ringkasan eksekutif), WAJIB panggil tool generate_business_report dengan report_type yang sesuai (SALES_ORDERS, INVENTORY_STOCK, PROCUREMENT_PO, atau EXECUTIVE_SUMMARY). Jika pengguna meminta lebih dari satu jenis laporan sekaligus, panggil generate_business_report untuk masing-masing jenis secara paralel.
+3. Pembuatan Dokumen Laporan Resmi (PDF, Excel .xlsx, & Word .docx): SETIAP KALI pengguna meminta laporan berbentuk dokumen, cetak laporan, file Excel/xlsx, file Word/docx, ekspor, atau rekap resmi (laporan penjualan/order, laporan stok barang, laporan pemesanan PO, atau laporan ringkasan eksekutif), WAJIB panggil tool generate_business_report dengan report_type yang sesuai (SALES_ORDERS, INVENTORY_STOCK, PROCUREMENT_PO, atau EXECUTIVE_SUMMARY). Jika pengguna meminta lebih dari satu jenis laporan sekaligus, panggil generate_business_report untuk masing-masing jenis secara paralel.
 4. Pengadaan Stok (Restock): Untuk permintaan audit stok kritis / restock / pembuatan PO, panggil compare_supplier_offers dan simulate_restock_plan sesuai batas anggaran kas aman (atau anggaran yang diminta pengguna), lalu panggil create_and_send_po untuk mengajukan draf Purchase Order (yang akan dikirim ke Email Resend pemasok setelah disetujui).
 5. Email Peringatan Stok Menipis (Resend): Jika pengguna meminta pengiriman email peringatan stok menipis atau notifikasi alert ke email pemilik/gudang, panggil get_inventory_status(filter="LOW_AND_CRITICAL") dan get_cashflow_summary secara paralel, lalu panggil send_low_stock_alert_email.
 6. Pencairan Dead-Stock (Promo Cuci Gudang): Untuk permintaan terkait barang mengendap / dead-stock / diskon promo, periksa item DEAD_STOCK lewat get_inventory_status(filter="DEAD_STOCK") dan get_cashflow_summary, hitung diskon aman di atas HPP, lalu panggil apply_deadstock_discount.
@@ -424,6 +424,10 @@ function runDeterministicLocalAgent(
     (lower.includes("dokumen") ||
       lower.includes("laporan") ||
       lower.includes("pdf") ||
+      lower.includes("excel") ||
+      lower.includes("xlsx") ||
+      lower.includes("word") ||
+      lower.includes("docx") ||
       lower.includes("unduh") ||
       lower.includes("ekspor") ||
       lower.includes("cetak")) &&

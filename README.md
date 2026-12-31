@@ -13,19 +13,19 @@
 
 ## Key Features
 
-1. **Buku Kas & Kalkulator Rekap CSV Harian**
-   - Pemilik toko dapat mengunggah berkas `.csv` rekap penjualan dan biaya operasional harian (tersedia tombol *Unduh Template CSV* dan *Muat Contoh CSV*).
-   - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas** dan mengurangi stok gudang.
-2. **Manajemen Gudang Full CRUD (Tambah, Edit, Jual/Stok, Hapus), Pencarian, Grafik Stok & Pratinjau Etalase Toko**
-   - Mendukung penambahan barang baru, **edit detail produk (nama, harga modal/jual, ROP)**, pencatatan penjualan / perubahan stok manual, kotak pencarian instan, grafik distribusi kesehatan stok, penambahan pemasok B2B, pencatatan transaksi kas manual, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
-3. **Analitik Pesanan Pembeli Sintetis, Generator Dokumen Laporan (PDF & CSV) & 12 Autonomous Tools (`@google/genai` Interactions API)**
-   - Tersedia pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman (desktop & mobile) sehingga pengguna dapat bertanya jumlah pembeli/order, meminta pembuatan dokumen laporan resmi siap cetak **PDF** & unduh **CSV** (*Laporan Penjualan & Order*, *Laporan Stok Barang*, *Laporan Pemesanan PO*, dan *Ringkasan Eksekutif*), atau memberi perintah pengadaan kapan saja.
+1. **Buku Kas Harian (In/Out), Catat Penjualan Cepat & Kalkulator Rekap Excel (`.xlsx`) / CSV**
+   - Pemilik toko dapat mencatat **Penjualan Cepat (`Catat Penjualan`)** atau kas masuk/keluar manual, maupun mengunggah berkas **Microsoft Excel (`.xlsx`)** dan **`.csv`** rekap penjualan & biaya harian (tersedia tombol *Template Excel `.xlsx`*, *Template CSV*, dan *Muat Contoh Data*).
+   - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas**, mengurangi stok gudang, dan mencatat pesanan pembeli.
+2. **Manajemen Gudang & Pemasok Full CRUD, Filter Kategori, Sortir & Pratinjau Etalase Toko**
+   - Mendukung penambahan barang baru, **edit detail produk (nama, harga modal/jual, ROP)**, pencatatan penjualan / perubahan stok manual, kotak pencarian instan, **filter kategori & pengurutan stok/laju jual/harga**, grafik distribusi kesehatan stok, **CRUD penuh pemasok B2B (tambah, edit, hapus)**, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
+3. **Analitik Pesanan Pembeli Sintetis, Generator Dokumen Resmi (PDF, Excel `.xlsx`, Word `.docx`), Chat AI Tersinkron & 12 Autonomous Tools (`@google/genai` Interactions API)**
+   - Tersedia pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman yang **tersinkron dua arah dengan panel Riwayat Sesi** sehingga pengguna dapat bertanya jumlah pembeli/order, meminta pembuatan dokumen laporan resmi siap unduh **PDF, Microsoft Excel (`.xlsx`), dan Microsoft Word (`.docx`)** (*Laporan Penjualan & Order*, *Laporan Stok Barang*, *Laporan Pemesanan PO*, dan *Ringkasan Eksekutif*), atau memberi perintah pengadaan kapan saja.
    - Agen memecah sub-tugas secara otonom menggunakan **12 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_customer_orders_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `generate_business_report`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
 4. **Transparansi Penuh (*Jejak Eksekusi Sistem*) & Gerbang Persetujuan HITL**
    - Seluruh tahapan penalaran agen dan *payload* JSON pemanggilan *tool* ditampilkan transparan di layar.
    - Sebelum uang kas berkurang, harga etalase berubah, atau email keluar, agen **wajib berhenti** di **Gerbang Persetujuan (HITL)**. Pemilik toko dapat mengatur *Policy Guardrails*, mengedit kuantitas/diskon/alamat email (*Ubah Detail*), meminta **Revisi Ulang (*Adaptive Re-plan*)**, menolak, atau menyetujui eksekusi.
-5. **Aksi Eksternal Nyata (Resend Email API, Dokumen Laporan PDF/CSV & PDF PO)**
-   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** dan **Dokumen Laporan Bisnis (PDF & CSV)** siap unduh, mengekspor `.csv` (Inventori, Buku Kas, Audit Log), dan merekam ke **Immutable Audit Log**.
+5. **Aksi Eksternal Nyata (Resend Email API, Dokumen Office `.xlsx`/`.docx`/PDF & PDF PO)**
+   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** serta ekspor **Excel (`.xlsx`), Word (`.docx`), PDF, dan CSV** (Laporan Bisnis, Inventori, Buku Kas, Pesanan Pembeli, & Audit Log), lalu merekam ke **Immutable Audit Log**.
 
 ---
 
@@ -37,6 +37,7 @@
 | **Bahasa Pemrograman** | TypeScript `5.9.3` (Runtime Node.js `v24`) | Apache-2.0 License |
 | **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-helium` via Google AI Studio) | Apache-2.0 License |
 | **External Email API** | Resend Email HTTP API (`POST https://api.resend.com/emails`) | Public REST API |
+| **Dokumen Office (`.xlsx` & `.docx`)** | `exceljs` `4.4.0` (Upload & Ekspor Microsoft Excel `.xlsx`), `docx` `9.23.0` (Ekspor Microsoft Word `.docx`) | MIT License |
 | **Styling, Font & Icons** | Tailwind CSS `4.3.5` (MIT), `lucide-react` `0.475.0` (ISC), Google Fonts `Plus Jakarta Sans` & `JetBrains Mono` | MIT / ISC / SIL OFL 1.1 |
 | **Database Layer** | Persistent JSON Store + Supabase PostgreSQL (`@supabase/supabase-js` `2.121.0`, skema di `supabase/schema.sql`) | MIT License |
 | **Deployment** | Vercel + GitHub Public Repository | Free Tier |
@@ -120,4 +121,4 @@ Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk penguji
 
 - Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) - Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
 - **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam proses pengembangan perangkat lunak ini, tim memanfaatkan asisten pengkodean AI (**Google Antigravity** dan **Google Gemini**) sebagai alat bantu *brainstorming* arsitektur, penyusunan komponen kode, *debugging*, dan perapihan dokumentasi. Seluruh logika produk, skenario bisnis UMKM, serta validasi sistem dikendalikan oleh anggota tim.
-- Pustaka & aset pihak ketiga (*Next.js, React, Google Gen AI SDK, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API, serta Google Fonts Plus Jakarta Sans & JetBrains Mono berlisensi SIL OFL 1.1*) digunakan secara legal sesuai lisensi masing-masing.
+- Pustaka & aset pihak ketiga (*Next.js, React, Google Gen AI SDK, ExcelJS, docx, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API, serta Google Fonts Plus Jakarta Sans & JetBrains Mono berlisensi SIL OFL 1.1*) digunakan secara legal sesuai lisensi masing-masing.

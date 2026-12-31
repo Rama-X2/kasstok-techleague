@@ -24,6 +24,7 @@ import {
 } from "@/types/kasstok";
 import {
   downloadBusinessReportCsv,
+  downloadBusinessReportOffice,
   openPrintableBusinessReport,
 } from "@/lib/report-export";
 
@@ -175,6 +176,26 @@ export function ExecutionTracePanel({
     {}
   );
   const [expandFullTrace, setExpandFullTrace] = useState(false);
+  const [exportingKey, setExportingKey] = useState<string | null>(null);
+
+  const handleOfficeDownload = async (
+    rep: GeneratedReport,
+    format: "xlsx" | "docx"
+  ) => {
+    const key = `${rep.id}-${format}`;
+    setExportingKey(key);
+    try {
+      await downloadBusinessReportOffice(rep, format);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : `Gagal mengunduh file ${format.toUpperCase()}.`
+      );
+    } finally {
+      setExportingKey(null);
+    }
+  };
 
   const toggleStep = (id: string) => {
     setExpandedSteps((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -357,11 +378,33 @@ export function ExecutionTracePanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => downloadBusinessReportCsv(rep)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                      disabled={exportingKey !== null}
+                      onClick={() => handleOfficeDownload(rep, "xlsx")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Unduh CSV
+                      {exportingKey === `${rep.id}-xlsx`
+                        ? "Menyusun..."
+                        : "Excel (.xlsx)"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingKey !== null}
+                      onClick={() => handleOfficeDownload(rep, "docx")}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      {exportingKey === `${rep.id}-docx`
+                        ? "Menyusun..."
+                        : "Word (.docx)"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadBusinessReportCsv(rep)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      CSV
                     </button>
                   </div>
                 </div>

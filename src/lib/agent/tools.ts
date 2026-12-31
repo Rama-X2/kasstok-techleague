@@ -285,7 +285,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "generate_business_report",
     description:
-      "Menyusun dokumen laporan bisnis resmi siap unduh dalam format PDF (cetak) dan CSV berdasarkan data riil di basis data KasStok. Gunakan tool ini setiap kali pengguna meminta dokumen laporan penjualan/order, laporan stok barang, laporan pemesanan (PO), atau laporan ringkasan eksekutif.",
+      "Menyusun dokumen laporan bisnis resmi siap unduh dalam format PDF (cetak), Microsoft Excel (.xlsx), Microsoft Word (.docx), dan CSV berdasarkan data riil di basis data KasStok. Gunakan tool ini setiap kali pengguna meminta dokumen laporan penjualan/order, laporan stok barang, laporan pemesanan (PO), atau laporan ringkasan eksekutif dalam format PDF, Excel, Word, atau dokumen resmi.",
     parameters: {
       type: "object",
       properties: {
@@ -977,7 +977,7 @@ export function executeAgentTool(
         rowCount: report.rows.length,
         summaryMetrics: report.summaryMetrics,
         instructionToAgent:
-          "Dokumen laporan resmi siap unduh (PDF & CSV) telah berhasil disusun dan langsung ditampilkan sebagai kartu dokumen di layar pengguna. Ringkas poin metrik utamanya secara singkat dan arahkan pengguna menekan tombol Buka / Cetak PDF atau Unduh CSV pada kartu dokumen tersebut.",
+          "Dokumen laporan resmi siap unduh dalam format PDF, Microsoft Excel (.xlsx), Microsoft Word (.docx), dan CSV telah berhasil disusun dan langsung ditampilkan sebagai kartu dokumen di layar pengguna. Ringkas poin metrik utamanya secara singkat dan arahkan pengguna memilih tombol PDF, Excel (.xlsx), atau Word (.docx) pada kartu dokumen tersebut.",
       },
     };
   }
