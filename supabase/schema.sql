@@ -2,15 +2,33 @@
 -- KasStok - Skema Basis Data PostgreSQL (Supabase Cloud Ready)
 -- Tech League 2026 GDGoC IPB University | Tim Malas Ngoding
 -- ============================================================================
+-- CATATAN ARSITEKTUR RUNTIME:
+-- 1. Tabel `kasstok_app_state` adalah SATU-SATUNYA sumber kebenaran baca/tulis
+--    runtime untuk isolasi sesi demo anonim, optimistic concurrency (`version`),
+--    dan retensi sesi (`expires_at`).
+-- 2. Tabel-tabel relasional pada Bagian 2 merupakan rancangan ERD konseptual
+--    untuk acuan lampiran Proposal Teknis, BUKAN jalur baca/tulis runtime saat ini.
+-- 3. Akses runtime tabel `kasstok_app_state` wajib melalui kunci server
+--    `SUPABASE_SERVICE_ROLE_KEY` pada server Next.js (tanpa fallback anon key).
+-- ============================================================================
 
--- 1. Tabel Sinkronisasi State Cepat (Untuk Persistensi Instan di Vercel Serverless)
+-- 1. Tabel Sumber Kebenaran Runtime (Per-Sesi + Optimistic Concurrency + RLS)
 CREATE TABLE IF NOT EXISTS kasstok_app_state (
   id TEXT PRIMARY KEY,
   state_json JSONB NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '14 days')
 );
 
--- 2. Skema Relasional Entitas Utama (Acuan ERD Lampiran Proposal Teknis)
+CREATE INDEX IF NOT EXISTS idx_kasstok_app_state_expires_at
+  ON kasstok_app_state (expires_at);
+
+ALTER TABLE kasstok_app_state ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE kasstok_app_state FROM anon, authenticated;
+
+-- 2. Skema Relasional Entitas Utama (Rancangan ERD Proposal Teknis - Non-Runtime)
 CREATE TABLE IF NOT EXISTS store_profiles (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   store_name TEXT NOT NULL,
@@ -94,7 +112,7 @@ CREATE TABLE IF NOT EXISTS pending_approvals (
   id TEXT PRIMARY KEY,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   action_type TEXT NOT NULL CHECK (action_type IN ('CREATE_AND_SEND_PO', 'APPLY_DEADSTOCK_DISCOUNT', 'SEND_LOW_STOCK_EMAIL')),
-  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'EDITED_AND_APPROVED', 'REJECTED')),
+  status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'EDITED_AND_APPROVED', 'REJECTED', 'SUPERSEDED', 'CANCELLED', 'STALE')),
   risk_level TEXT NOT NULL CHECK (risk_level IN ('MEDIUM', 'HIGH', 'CRITICAL')),
   title TEXT NOT NULL,
   agent_reasoning TEXT NOT NULL,
@@ -117,7 +135,7 @@ CREATE TABLE IF NOT EXISTS purchase_orders (
   supplier_email TEXT NOT NULL,
   items JSONB NOT NULL,
   total_amount_rp BIGINT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('APPROVED_SENT', 'COMPLETED', 'CANCELLED')),
+  status TEXT NOT NULL CHECK (status IN ('APPROVED_SENT', 'APPROVED_EMAIL_PENDING', 'APPROVED_EMAIL_FAILED', 'APPROVED_EMAIL_UNKNOWN', 'APPROVED_SIMULATED', 'COMPLETED', 'CANCELLED')),
   email_delivered BOOLEAN NOT NULL DEFAULT FALSE,
   email_mode TEXT NOT NULL,
   notes TEXT

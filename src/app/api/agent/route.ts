@@ -1,48 +1,165 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runKasStokAgent } from "@/lib/agent/engine";
-import { getDatabase } from "@/lib/db/store";
+import { AgentConstraintsInput, runKasStokAgent } from "@/lib/agent/engine";
+import {
+  buildRuntimeInfo,
+  enforceRateLimit,
+  sanitizeDatabaseForClient,
+} from "@/lib/db/store";
+import {
+  attachSessionResponseHeaders,
+  resolveSessionFromRequest,
+} from "@/lib/session";
+import {
+  asBoundedString,
+  asEnumValue,
+  asIdString,
+  asOptionalVersion,
+  asSafeInteger,
+  isPlainObject,
+  readJsonBodyWithLimit,
+  toSafeErrorPayload,
+  ValidationError,
+} from "@/lib/validation";
+import { AgentIntent } from "@/types/kasstok";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+const VALID_INTENTS: readonly AgentIntent[] = [
+  "RESTOCK",
+  "REPORT",
+  "CUSTOMERS",
+  "DISCOUNT",
+  "LOW_STOCK_ALERT",
+  "READ_ONLY",
+];
+
 export async function POST(req: NextRequest) {
+  const session = resolveSessionFromRequest(req);
   try {
-    const body = (await req.json()) as {
-      prompt?: string;
-      previousInteractionId?: string;
-      isAdaptiveReplan?: boolean;
-      replanReason?: string;
-    };
-    const prompt = body.prompt?.trim();
-    if (!prompt) {
-      return NextResponse.json(
-        { error: "Instruksi untuk agen tidak boleh kosong." },
-        { status: 400 }
-      );
+    const body = await readJsonBodyWithLimit(req, 512 * 1024);
+
+    const prompt = asBoundedString(body.prompt, {
+      field: "prompt",
+      required: true,
+      maxLen: 8_000,
+    });
+
+    const intent = asEnumValue(body.intent, VALID_INTENTS, "intent", false);
+    const previousInteractionId = asBoundedString(body.previousInteractionId, {
+      field: "previousInteractionId",
+      required: false,
+      maxLen: 200,
+    });
+    const startNewThread =
+      body.startNewThread !== undefined ? Boolean(body.startNewThread) : false;
+    const isAdaptiveReplan =
+      body.isAdaptiveReplan !== undefined
+        ? Boolean(body.isAdaptiveReplan)
+        : false;
+    const replanOfApprovalId =
+      body.replanOfApprovalId !== undefined && body.replanOfApprovalId !== null
+        ? asIdString(body.replanOfApprovalId, "replanOfApprovalId", true)
+        : undefined;
+    const replanReason = asBoundedString(body.replanReason, {
+      field: "replanReason",
+      required: false,
+      maxLen: 500,
+    });
+    const csvContent = asBoundedString(body.csvContent, {
+      field: "csvContent",
+      required: false,
+      maxLen: 350_000,
+    });
+    const csvFileName = asBoundedString(body.csvFileName, {
+      field: "csvFileName",
+      required: false,
+      maxLen: 120,
+    });
+    const expectedVersion = asOptionalVersion(body.expectedVersion);
+
+    let constraints: AgentConstraintsInput | undefined;
+    if (body.constraints !== undefined && body.constraints !== null) {
+      if (!isPlainObject(body.constraints)) {
+        throw new ValidationError("Kolom constraints harus berupa objek.");
+      }
+      constraints = {};
+      if (
+        body.constraints.maxBudgetRp !== undefined &&
+        body.constraints.maxBudgetRp !== null
+      ) {
+        constraints.maxBudgetRp = asSafeInteger(body.constraints.maxBudgetRp, {
+          field: "constraints.maxBudgetRp",
+          min: 0,
+          max: 1_000_000_000_000,
+        });
+      }
+      if (
+        body.constraints.maxDiscountPercent !== undefined &&
+        body.constraints.maxDiscountPercent !== null
+      ) {
+        constraints.maxDiscountPercent = asSafeInteger(
+          body.constraints.maxDiscountPercent,
+          {
+            field: "constraints.maxDiscountPercent",
+            min: 0,
+            max: 100,
+          }
+        );
+      }
+      if (body.constraints.productIds !== undefined) {
+        if (
+          !Array.isArray(body.constraints.productIds) ||
+          body.constraints.productIds.length > 50
+        ) {
+          throw new ValidationError(
+            "Kolom constraints.productIds harus berupa daftar maksimal 50 SKU/ID."
+          );
+        }
+        constraints.productIds = body.constraints.productIds.map((id, idx) =>
+          asIdString(id, `constraints.productIds[${idx}]`, true)
+        );
+      }
     }
 
-    const { run, newApprovals, generatedReports } = await runKasStokAgent({
-      userPrompt: prompt,
-      previousInteractionId: body.previousInteractionId,
-      isAdaptiveReplan: body.isAdaptiveReplan,
-      replanReason: body.replanReason,
-    });
+    await enforceRateLimit(session.sessionId, "AGENT");
 
-    return NextResponse.json({
-      run,
+    const { run, planId, newApprovals, generatedReports, snapshot } =
+      await runKasStokAgent({
+        sessionId: session.sessionId,
+        userPrompt: prompt,
+        intent,
+        previousInteractionId: previousInteractionId || undefined,
+        startNewThread,
+        isAdaptiveReplan,
+        replanOfApprovalId,
+        replanReason: replanReason || undefined,
+        constraints,
+        csvContent: csvContent || undefined,
+        csvFileName: csvFileName || undefined,
+        expectedVersion,
+      });
+
+    const { interactionId: _omitInteractionId, ...clientSafeRun } = run;
+    void _omitInteractionId;
+
+    const res = NextResponse.json({
+      run: clientSafeRun,
+      runId: run.id,
+      planId,
       newApprovals,
       generatedReports,
-      db: getDatabase(),
+      db: sanitizeDatabaseForClient(snapshot.db),
+      version: snapshot.version,
+      runtimeInfo: buildRuntimeInfo(snapshot),
     });
+    return attachSessionResponseHeaders(res, req, session);
   } catch (err) {
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Terjadi kesalahan saat mengeksekusi agen.",
-      },
-      { status: 500 }
-    );
+    const mapped = toSafeErrorPayload(err);
+    const res = NextResponse.json(mapped.body, {
+      status: mapped.status,
+      headers: mapped.headers,
+    });
+    return attachSessionResponseHeaders(res, req, session);
   }
 }

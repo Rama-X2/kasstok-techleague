@@ -5,14 +5,68 @@
   --font-mono: var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --ks-text-primary: #0F172A;
+  --ks-text-secondary: #475569;
+  --ks-bg: #F4F7FB;
+  --ks-surface: #FFFFFF;
+  --ks-border: #D7E0EB;
+  --ks-action: #1D4ED8;
+  --ks-action-hover: #1E40AF;
+  --ks-safe: #047857;
+  --ks-warn: #92400E;
+  --ks-block: #B91C1C;
+  --ks-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
 @layer base {
   body {
-    background-color: #f7f6f3;
-    color: #18181b;
+    background-color: var(--ks-bg);
+    color: var(--ks-text-primary);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  summary {
+    transition-property: color, background-color, border-color, box-shadow, opacity;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--ks-action);
+    outline-offset: 2px;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.ks-card {
+  background-color: var(--ks-surface);
+  border: 1px solid var(--ks-border);
+  border-radius: 15px;
+  box-shadow: var(--ks-shadow-card);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

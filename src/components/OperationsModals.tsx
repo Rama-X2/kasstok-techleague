@@ -1,8 +1,126 @@
 "use client";
 
-import React, { useState } from "react";
-import { X } from "lucide-react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { AlertCircle, X } from "lucide-react";
 import { Product, Supplier } from "@/types/kasstok";
+
+export interface ModalSubmitResult {
+  ok: boolean;
+  error?: string;
+}
+
+interface ModalShellProps {
+  title: string;
+  subtitle?: React.ReactNode;
+  maxWidthClass?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+function ModalShell({
+  title,
+  subtitle,
+  maxWidthClass = "max-w-md",
+  onClose,
+  children,
+}: ModalShellProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    openerRef.current = document.activeElement as HTMLElement | null;
+    const focusTimer = setTimeout(() => {
+      const firstInput = dialogRef.current?.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+      );
+      firstInput?.focus();
+    }, 20);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener("keydown", onKeyDown);
+      openerRef.current?.focus?.();
+    };
+  }, [onClose]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-4">
+      <div
+        className="fixed inset-0"
+        aria-hidden="true"
+        onClick={onClose}
+      />
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`relative z-10 flex max-h-[90dvh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border border-[#D7E0EB] bg-white shadow-2xl`}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[#D7E0EB] bg-[#F8FAFC] px-5 py-3.5">
+          <div className="min-w-0">
+            <h2
+              id={titleId}
+              className="text-base font-bold leading-snug text-[#0F172A]"
+            >
+              {title}
+            </h2>
+            {subtitle && (
+              <div className="mt-0.5 text-xs text-[#475569]">{subtitle}</div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={`Tutup dialog ${title}`}
+            className="flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-lg text-[#475569] hover:bg-slate-200/70 hover:text-[#0F172A]"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="overflow-y-auto p-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function ModalInlineError({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs font-medium text-[#B91C1C]"
+    >
+      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="break-words">{message}</span>
+    </div>
+  );
+}
 
 interface AddProductModalProps {
   suppliers: Supplier[];
@@ -19,7 +137,7 @@ interface AddProductModalProps {
     sellingPriceRp: number;
     unit: string;
     supplierId: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function AddProductModal({
@@ -27,6 +145,7 @@ export function AddProductModal({
   onClose,
   onSubmit,
 }: AddProductModalProps) {
+  const idPrefix = useId();
   const [sku, setSku] = useState(
     () => `UMK-${String(Math.floor(100 + Math.random() * 899))}`
   );
@@ -41,13 +160,18 @@ export function AddProductModal({
   const [unit, setUnit] = useState("pcs");
   const [supplierId, setSupplierId] = useState(suppliers[0]?.id || "");
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sku.trim() || !name.trim()) return;
+    setFormError(null);
+    if (!sku.trim() || !name.trim()) {
+      setFormError("Kode SKU dan nama produk wajib diisi.");
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         sku,
         name,
         category,
@@ -60,198 +184,243 @@ export function AddProductModal({
         unit,
         supplierId,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal menambah produk.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+    <ModalShell
+      title="Tambah Barang Baru ke Gudang"
+      subtitle="Jika stok awal di bawah batas minimal (ROP), produk otomatis muncul pada daftar stok menipis."
+      maxWidthClass="max-w-lg"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Tambah Barang Baru ke Gudang
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Jika stok awal di bawah batas minimal (ROP), Agen AI langsung dapat memproses restock &amp; email Resend.
-            </p>
+            <label
+              htmlFor={`${idPrefix}-sku`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kode SKU
+            </label>
+            <input
+              id={`${idPrefix}-sku`}
+              required
+              value={sku}
+              onChange={(e) => setSku(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 font-mono text-sm text-[#0F172A]"
+            />
           </div>
+          <div className="sm:col-span-2">
+            <label
+              htmlFor={`${idPrefix}-name`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Nama Produk
+            </label>
+            <input
+              id={`${idPrefix}-name`}
+              required
+              placeholder="Misal: Mukena Travel Parasut Korea (Navy)"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-cat`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kategori
+            </label>
+            <select
+              id={`${idPrefix}-cat`}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] bg-white px-2.5 py-2 text-sm text-[#0F172A]"
+            >
+              <option>Fashion Muslim</option>
+              <option>Fashion Wanita</option>
+              <option>Kebutuhan Rumah</option>
+              <option>Aksesoris Gadget</option>
+              <option>Tas &amp; Aksesoris</option>
+              <option>Produk Kuliner/UMKM</option>
+            </select>
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-unit`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Satuan
+            </label>
+            <input
+              id={`${idPrefix}-unit`}
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+            />
+          </div>
+          <div className="col-span-2 sm:col-span-1">
+            <label
+              htmlFor={`${idPrefix}-sup`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Pemasok Utama
+            </label>
+            <select
+              id={`${idPrefix}-sup`}
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] bg-white px-2.5 py-2 text-sm text-[#0F172A]"
+            >
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 tabular-nums sm:grid-cols-4">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-stock`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Stok Awal
+            </label>
+            <input
+              id={`${idPrefix}-stock`}
+              type="number"
+              min={0}
+              value={currentStock}
+              onChange={(e) => setCurrentStock(Number(e.target.value || 0))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-rop`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Min (ROP)
+            </label>
+            <input
+              id={`${idPrefix}-rop`}
+              type="number"
+              min={1}
+              value={reorderPoint}
+              onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-opt`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Optimal
+            </label>
+            <input
+              id={`${idPrefix}-opt`}
+              type="number"
+              min={5}
+              value={optimalStock}
+              onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-vel`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Jual / Hari
+            </label>
+            <input
+              id={`${idPrefix}-vel`}
+              type="number"
+              step="0.5"
+              min={0}
+              value={dailySalesVelocity}
+              onChange={(e) =>
+                setDailySalesVelocity(Number(e.target.value || 0))
+              }
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 tabular-nums">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-cost`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Harga Modal / HPP (Rp)
+            </label>
+            <input
+              id={`${idPrefix}-cost`}
+              type="number"
+              step={1000}
+              min={1000}
+              value={costPriceRp}
+              onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-sell`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Harga Jual Etalase (Rp)
+            </label>
+            <input
+              id={`${idPrefix}-sell`}
+              type="number"
+              step={1000}
+              min={1000}
+              value={sellingPriceRp}
+              onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Menyimpan..." : "Simpan Barang ke Gudang"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="block font-semibold text-slate-700">Kode SKU</label>
-              <input
-                required
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="block font-semibold text-slate-700">
-                Nama Produk
-              </label>
-              <input
-                required
-                placeholder="Misal: Mukena Travel Parasut Korea (Navy)"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="block font-semibold text-slate-700">Kategori</label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 focus:border-blue-600 focus:outline-none"
-              >
-                <option>Fashion Muslim</option>
-                <option>Fashion Wanita</option>
-                <option>Kebutuhan Rumah</option>
-                <option>Aksesoris Gadget</option>
-                <option>Tas &amp; Aksesoris</option>
-                <option>Produk Kuliner/UMKM</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">Satuan</label>
-              <input
-                value={unit}
-                onChange={(e) => setUnit(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div className="col-span-2 sm:col-span-1">
-              <label className="block font-semibold text-slate-700">
-                Pemasok Utama
-              </label>
-              <select
-                value={supplierId}
-                onChange={(e) => setSupplierId(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 focus:border-blue-600 focus:outline-none"
-              >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 tabular-nums sm:grid-cols-4">
-            <div>
-              <label className="block font-semibold text-slate-700">Stok Awal</label>
-              <input
-                type="number"
-                min={0}
-                value={currentStock}
-                onChange={(e) => setCurrentStock(Number(e.target.value || 0))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Min (ROP)
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={reorderPoint}
-                onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">Optimal</label>
-              <input
-                type="number"
-                min={5}
-                value={optimalStock}
-                onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Jual / Hari
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                min={0}
-                value={dailySalesVelocity}
-                onChange={(e) =>
-                  setDailySalesVelocity(Number(e.target.value || 0))
-                }
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 tabular-nums">
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Harga Modal / HPP (Rp)
-              </label>
-              <input
-                type="number"
-                step={1000}
-                min={1000}
-                value={costPriceRp}
-                onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Harga Jual Etalase (Rp)
-              </label>
-              <input
-                type="number"
-                step={1000}
-                min={1000}
-                value={sellingPriceRp}
-                onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Menyimpan..." : "Simpan Barang ke Gudang"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -268,7 +437,7 @@ interface EditProductModalProps {
     costPriceRp: number;
     sellingPriceRp: number;
     unit: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function EditProductModal({
@@ -276,6 +445,7 @@ export function EditProductModal({
   onClose,
   onSubmit,
 }: EditProductModalProps) {
+  const idPrefix = useId();
   const [name, setName] = useState(product.name);
   const [category, setCategory] = useState(product.category);
   const [reorderPoint, setReorderPoint] = useState(product.reorderPoint);
@@ -287,18 +457,24 @@ export function EditProductModal({
   const [sellingPriceRp, setSellingPriceRp] = useState(product.sellingPriceRp);
   const [unit, setUnit] = useState(product.unit);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
+  const unitProfitRp = sellingPriceRp - costPriceRp;
   const estMarginPct =
     sellingPriceRp > 0
-      ? Math.round(((sellingPriceRp - costPriceRp) / sellingPriceRp) * 100)
+      ? Number(((unitProfitRp / sellingPriceRp) * 100).toFixed(1))
       : 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    setFormError(null);
+    if (!name.trim()) {
+      setFormError("Nama produk wajib diisi.");
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         productId: product.id,
         name,
         category,
@@ -309,171 +485,212 @@ export function EditProductModal({
         sellingPriceRp,
         unit,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal menyimpan perubahan produk.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+    <ModalShell
+      title="Edit Detail Produk Gudang"
+      subtitle={
+        <>
+          Kode SKU:{" "}
+          <span className="font-mono font-semibold text-[#1D4ED8]">
+            {product.sku}
+          </span>
+        </>
+      }
+      maxWidthClass="max-w-lg"
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-name`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Nama Produk
+          </label>
+          <input
+            id={`${idPrefix}-name`}
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Edit Detail Produk Gudang
-            </h3>
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              Kode SKU: <span className="font-mono font-semibold text-blue-700">{product.sku}</span>
-            </p>
+            <label
+              htmlFor={`${idPrefix}-cat`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kategori
+            </label>
+            <select
+              id={`${idPrefix}-cat`}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] bg-white px-2.5 py-2 text-sm text-[#0F172A]"
+            >
+              <option>Fashion Muslim</option>
+              <option>Fashion Wanita</option>
+              <option>Kebutuhan Rumah</option>
+              <option>Aksesoris Gadget</option>
+              <option>Tas &amp; Aksesoris</option>
+              <option>Produk Kuliner/UMKM</option>
+            </select>
           </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-unit`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Satuan
+            </label>
+            <input
+              id={`${idPrefix}-unit`}
+              value={unit}
+              onChange={(e) => setUnit(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 tabular-nums">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-rop`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Min ROP
+            </label>
+            <input
+              id={`${idPrefix}-rop`}
+              type="number"
+              min={1}
+              value={reorderPoint}
+              onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-opt`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Stok Optimal
+            </label>
+            <input
+              id={`${idPrefix}-opt`}
+              type="number"
+              min={5}
+              value={optimalStock}
+              onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-vel`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Laju / Hari
+            </label>
+            <input
+              id={`${idPrefix}-vel`}
+              type="number"
+              step="0.5"
+              min={0}
+              value={dailySalesVelocity}
+              onChange={(e) =>
+                setDailySalesVelocity(Number(e.target.value || 0))
+              }
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-2.5 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 tabular-nums">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-cost`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Harga Modal / HPP (Rp)
+            </label>
+            <input
+              id={`${idPrefix}-cost`}
+              type="number"
+              step={1000}
+              min={1000}
+              value={costPriceRp}
+              onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-sell`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Harga Jual Etalase (Rp)
+            </label>
+            <input
+              id={`${idPrefix}-sell`}
+              type="number"
+              step={1000}
+              min={1000}
+              value={sellingPriceRp}
+              onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-[#EFF6FF] px-3.5 py-2.5 text-xs text-[#0F172A] tabular-nums">
+          <span>Estimasi margin kotor (HPP standar)</span>
+          <strong
+            className={
+              unitProfitRp <= 0
+                ? "text-[#B91C1C]"
+                : estMarginPct < 15
+                  ? "text-[#92400E]"
+                  : "text-[#047857]"
+            }
+          >
+            {estMarginPct}% ({unitProfitRp < 0 ? "-" : ""}Rp
+            {Math.abs(unitProfitRp).toLocaleString("id-ID")})
+          </strong>
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Menyimpan..." : "Simpan Perubahan"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Nama Produk
-            </label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Kategori
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option>Fashion Muslim</option>
-                <option>Fashion Wanita</option>
-                <option>Kebutuhan Rumah</option>
-                <option>Aksesoris Gadget</option>
-                <option>Tas &amp; Aksesoris</option>
-                <option>Produk Kuliner/UMKM</option>
-              </select>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">Satuan</label>
-              <input
-                value={unit}
-                onChange={(e) => setUnit(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3 tabular-nums">
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Min ROP
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={reorderPoint}
-                onChange={(e) => setReorderPoint(Number(e.target.value || 1))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Stok Optimal
-              </label>
-              <input
-                type="number"
-                min={5}
-                value={optimalStock}
-                onChange={(e) => setOptimalStock(Number(e.target.value || 10))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Laju / Hari
-              </label>
-              <input
-                type="number"
-                step="0.5"
-                min={0}
-                value={dailySalesVelocity}
-                onChange={(e) =>
-                  setDailySalesVelocity(Number(e.target.value || 0))
-                }
-                className="mt-1 w-full rounded-xl border border-slate-300 px-2.5 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 tabular-nums">
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Harga Modal / HPP (Rp)
-              </label>
-              <input
-                type="number"
-                step={1000}
-                min={1000}
-                value={costPriceRp}
-                onChange={(e) => setCostPriceRp(Number(e.target.value || 0))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Harga Jual Etalase (Rp)
-              </label>
-              <input
-                type="number"
-                step={1000}
-                min={1000}
-                value={sellingPriceRp}
-                onChange={(e) => setSellingPriceRp(Number(e.target.value || 0))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2 text-[11px] text-blue-900 tabular-nums">
-            <span>Estimasi Margin Kotor per Unit</span>
-            <strong className={estMarginPct < 15 ? "text-rose-700" : "text-blue-700"}>
-              {estMarginPct}% (Rp{Math.max(0, sellingPriceRp - costPriceRp).toLocaleString("id-ID")})
-            </strong>
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Menyimpan..." : "Simpan Perubahan"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -485,7 +702,7 @@ interface StockActionModalProps {
     mode: "RECORD_SALE" | "SET_STOCK" | "RESTOCK_MANUAL";
     quantity: number;
     channel: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function StockActionModal({
@@ -493,136 +710,153 @@ export function StockActionModal({
   onClose,
   onSubmit,
 }: StockActionModalProps) {
-  const [mode, setMode] = useState<"RECORD_SALE" | "RESTOCK_MANUAL" | "SET_STOCK">(
-    "RECORD_SALE"
-  );
+  const idPrefix = useId();
+  const [mode, setMode] = useState<
+    "RECORD_SALE" | "RESTOCK_MANUAL" | "SET_STOCK"
+  >("RECORD_SALE");
   const [quantity, setQuantity] = useState(
-    Math.max(1, Math.min(product.currentStock, Math.max(1, product.currentStock - product.reorderPoint + 3)))
+    Math.max(
+      1,
+      Math.min(
+        Math.max(1, product.currentStock),
+        Math.max(1, product.currentStock - product.reorderPoint + 3)
+      )
+    )
   );
   const [channel, setChannel] = useState("Shopee Mall UMKM");
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         productId: product.id,
         mode,
         quantity,
         channel,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal memperbarui stok.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Catat Penjualan / Ubah Stok Gudang
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              {product.name} (Stok saat ini: <strong>{product.currentStock}</strong> | Min ROP: {product.reorderPoint})
+    <ModalShell
+      title="Catat Penjualan / Ubah Stok Gudang"
+      subtitle={
+        <>
+          {product.name} (Stok saat ini:{" "}
+          <strong>{product.currentStock}</strong> | Min ROP:{" "}
+          {product.reorderPoint})
+        </>
+      }
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-[#F4F7FB] p-1">
+          {(
+            [
+              ["RECORD_SALE", "Catat Terjual"],
+              ["RESTOCK_MANUAL", "Stok Masuk"],
+              ["SET_STOCK", "Atur Stok"],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => {
+                setMode(k);
+                setFormError(null);
+              }}
+              className={`min-h-[38px] rounded-lg px-2 py-1.5 font-semibold ${
+                mode === k
+                  ? "bg-white text-[#1D4ED8] shadow-xs"
+                  : "text-[#475569] hover:text-[#0F172A]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-qty`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            {mode === "RECORD_SALE"
+              ? `Jumlah Terjual (${product.unit})`
+              : mode === "RESTOCK_MANUAL"
+                ? `Jumlah Stok Masuk (${product.unit})`
+                : `Atur Total Stok Baru (${product.unit})`}
+          </label>
+          <input
+            id={`${idPrefix}-qty`}
+            type="number"
+            min={mode === "SET_STOCK" ? 0 : 1}
+            max={10000}
+            value={quantity}
+            onChange={(e) => setQuantity(Number(e.target.value || 0))}
+            className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-bold text-[#0F172A] tabular-nums"
+          />
+          {mode === "RECORD_SALE" && (
+            <p className="mt-1 text-xs text-[#475569]">
+              Stok berkurang, pesanan sintetis tercatat, dan pendapatan masuk ke
+              Saldo Kas.
             </p>
+          )}
+        </div>
+
+        {mode === "RECORD_SALE" && (
+          <div>
+            <label
+              htmlFor={`${idPrefix}-ch`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kanal Penjualan
+            </label>
+            <select
+              id={`${idPrefix}-ch`}
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+              className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] bg-white px-3 py-2 text-sm text-[#0F172A]"
+            >
+              <option>Shopee Mall UMKM</option>
+              <option>Tokopedia</option>
+              <option>TikTok Shop</option>
+              <option>WhatsApp / Kasir Toko</option>
+            </select>
           </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Memproses..." : "Simpan Perubahan"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
-          <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
-            {(
-              [
-                ["RECORD_SALE", "Catat Terjual"],
-                ["RESTOCK_MANUAL", "Stok Masuk"],
-                ["SET_STOCK", "Atur Stok"],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setMode(k)}
-                className={`rounded-lg py-1.5 font-semibold transition ${
-                  mode === k
-                    ? "bg-white text-blue-700 shadow-2xs"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700">
-              {mode === "RECORD_SALE"
-                ? `Jumlah Terjual (${product.unit})`
-                : mode === "RESTOCK_MANUAL"
-                  ? `Jumlah Stok Masuk (${product.unit})`
-                  : `Set Total Stok Baru (${product.unit})`}
-            </label>
-            <input
-              type="number"
-              min={mode === "SET_STOCK" ? 0 : 1}
-              max={mode === "RECORD_SALE" ? Math.max(1, product.currentStock) : 999}
-              value={quantity}
-              onChange={(e) => setQuantity(Number(e.target.value || 0))}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums focus:border-blue-600 focus:outline-none"
-            />
-            {mode === "RECORD_SALE" && (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Stok berkurang, order pembeli baru tercatat, &amp; pendapatan masuk ke Saldo Kas. Jika stok turun &le; {product.reorderPoint}, peringatan Agen AI langsung muncul!
-              </p>
-            )}
-          </div>
-
-          {mode === "RECORD_SALE" && (
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Kanal Penjualan
-              </label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 focus:border-blue-600 focus:outline-none"
-              >
-                <option>Shopee Mall UMKM</option>
-                <option>Tokopedia</option>
-                <option>TikTok Shop</option>
-                <option>WhatsApp / Kasir Toko</option>
-              </select>
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Memproses..." : "Simpan Perubahan"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -634,260 +868,365 @@ interface AddSupplierModalProps {
     email: string;
     leadTimeDays: number;
     paymentTerms: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function AddSupplierModal({ onClose, onSubmit }: AddSupplierModalProps) {
+  const idPrefix = useId();
   const [name, setName] = useState("");
   const [city, setCity] = useState("Bandung");
   const [email, setEmail] = useState("");
   const [leadTimeDays, setLeadTimeDays] = useState(2);
-  const [paymentTerms, setPaymentTerms] = useState("Transfer Lunas / Tempo 7 Hari");
+  const [paymentTerms, setPaymentTerms] = useState(
+    "Transfer Lunas / Tempo 7 Hari"
+  );
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) return;
+    setFormError(null);
+    if (!name.trim() || !email.trim()) {
+      setFormError("Nama pemasok dan email sintetis wajib diisi.");
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         name,
         city,
         email,
         leadTimeDays,
         paymentTerms,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal menambah pemasok.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+    <ModalShell
+      title="Tambah Mitra Pemasok B2B"
+      subtitle="Gunakan email tampilan sintetis berdomain @demo.kasstok.id."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-name`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Nama Perusahaan / Pemasok
+          </label>
+          <input
+            id={`${idPrefix}-name`}
+            required
+            placeholder="Misal: PT Tekstil Prima Sukabumi"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Tambah Mitra Pemasok B2B
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Alamat email pemasok akan digunakan saat pengiriman PO melalui Resend API.
-            </p>
+            <label
+              htmlFor={`${idPrefix}-city`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kota
+            </label>
+            <input
+              id={`${idPrefix}-city`}
+              required
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+            />
           </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-lead`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Estimasi Kirim (Hari)
+            </label>
+            <input
+              id={`${idPrefix}-lead`}
+              type="number"
+              min={1}
+              max={30}
+              value={leadTimeDays}
+              onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A] tabular-nums"
+            />
+          </div>
+        </div>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-email`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Email Tampilan PO Sintetis (@demo.kasstok.id)
+          </label>
+          <input
+            id={`${idPrefix}-email`}
+            required
+            type="email"
+            placeholder="order.mitra@demo.kasstok.id"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 font-mono text-sm text-[#0F172A]"
+          />
+        </div>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-terms`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Syarat Pembayaran
+          </label>
+          <input
+            id={`${idPrefix}-terms`}
+            value={paymentTerms}
+            onChange={(e) => setPaymentTerms(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Menyimpan..." : "Simpan Pemasok"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Nama Perusahaan / Pemasok
-            </label>
-            <input
-              required
-              placeholder="Misal: PT Tekstil Prima Sukabumi"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700">Kota</label>
-              <input
-                required
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Estimasi Kirim (Hari)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={30}
-                value={leadTimeDays}
-                onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold tabular-nums focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Email Penerima PO (Resend)
-            </label>
-            <input
-              required
-              type="email"
-              placeholder="order@supplier-demo.id"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Syarat Pembayaran
-            </label>
-            <input
-              value={paymentTerms}
-              onChange={(e) => setPaymentTerms(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Menyimpan..." : "Simpan Pemasok"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }
 
 interface AddCashModalProps {
+  cashBalanceRp: number;
+  minSafeCashReserveRp: number;
   onClose: () => void;
   onSubmit: (data: {
     type: "IN" | "OUT";
     category: string;
     amountRp: number;
     description: string;
-  }) => Promise<void>;
+    confirmReserveBreach?: boolean;
+  }) => Promise<ModalSubmitResult>;
 }
 
-export function AddCashModal({ onClose, onSubmit }: AddCashModalProps) {
+export function AddCashModal({
+  cashBalanceRp,
+  minSafeCashReserveRp,
+  onClose,
+  onSubmit,
+}: AddCashModalProps) {
+  const idPrefix = useId();
   const [type, setType] = useState<"IN" | "OUT">("IN");
   const [category, setCategory] = useState("Pencairan Marketplace");
   const [amountRp, setAmountRp] = useState(1500000);
   const [description, setDescription] = useState("");
+  const [confirmReserveBreach, setConfirmReserveBreach] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const projectedBalanceRp =
+    type === "IN" ? cashBalanceRp + amountRp : cashBalanceRp - amountRp;
+  const exceedsBalance = type === "OUT" && amountRp > cashBalanceRp;
+  const breachesReserve =
+    type === "OUT" &&
+    !exceedsBalance &&
+    projectedBalanceRp < minSafeCashReserveRp;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    if (exceedsBalance) {
+      setFormError(
+        `Nominal kas keluar melebihi saldo aktif saat ini (Rp${cashBalanceRp.toLocaleString("id-ID")}).`
+      );
+      return;
+    }
+    if (breachesReserve && !confirmReserveBreach) {
+      setFormError(
+        "Centang konfirmasi peringatan cadangan kas terlebih dahulu sebelum menyimpan."
+      );
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({ type, category, amountRp, description });
-      onClose();
+      const res = await onSubmit({
+        type,
+        category,
+        amountRp,
+        description,
+        confirmReserveBreach,
+      });
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal mencatat transaksi kas.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
-          <h3 className="text-sm font-bold text-slate-900">
-            Catat Transaksi Kas Toko
-          </h3>
+    <ModalShell title="Catat Transaksi Kas Toko" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#F4F7FB] p-1">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+            onClick={() => {
+              setType("IN");
+              setFormError(null);
+            }}
+            className={`min-h-[38px] rounded-lg py-1.5 font-semibold ${
+              type === "IN"
+                ? "bg-white text-[#1D4ED8] shadow-xs"
+                : "text-[#475569]"
+            }`}
           >
-            <X className="h-4 w-4" />
+            Kas Masuk (+)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setType("OUT");
+              setFormError(null);
+            }}
+            className={`min-h-[38px] rounded-lg py-1.5 font-semibold ${
+              type === "OUT"
+                ? "bg-white text-[#B91C1C] shadow-xs"
+                : "text-[#475569]"
+            }`}
+          >
+            Kas Keluar (-)
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setType("IN")}
-              className={`rounded-lg py-1.5 font-semibold ${
-                type === "IN"
-                  ? "bg-white text-blue-700 shadow-2xs"
-                  : "text-slate-500"
-              }`}
-            >
-              Kas Masuk (+)
-            </button>
-            <button
-              type="button"
-              onClick={() => setType("OUT")}
-              className={`rounded-lg py-1.5 font-semibold ${
-                type === "OUT"
-                  ? "bg-white text-rose-700 shadow-2xs"
-                  : "text-slate-500"
-              }`}
-            >
-              Kas Keluar (-)
-            </button>
-          </div>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-amt`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Nominal (Rp)
+          </label>
+          <input
+            id={`${idPrefix}-amt`}
+            type="number"
+            step={50000}
+            min={1000}
+            value={amountRp}
+            onChange={(e) => setAmountRp(Number(e.target.value || 0))}
+            className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-bold text-[#0F172A] tabular-nums"
+          />
+        </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700">Nominal (Rp)</label>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-cat`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Kategori
+          </label>
+          <input
+            id={`${idPrefix}-cat`}
+            required
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-desc`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Keterangan
+          </label>
+          <input
+            id={`${idPrefix}-desc`}
+            placeholder="Misal: Settlement Shopee minggu ini / biaya sewa gudang"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+
+        {exceedsBalance && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-[#B91C1C]"
+          >
+            Nominal kas keluar melebihi saldo aktif saat ini (Rp
+            {cashBalanceRp.toLocaleString("id-ID")}).
+          </div>
+        )}
+
+        {breachesReserve && (
+          <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-[#92400E]">
             <input
-              type="number"
-              step={50000}
-              min={1000}
-              value={amountRp}
-              onChange={(e) => setAmountRp(Number(e.target.value || 0))}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold tabular-nums focus:border-blue-600 focus:outline-none"
+              type="checkbox"
+              checked={confirmReserveBreach}
+              onChange={(e) => setConfirmReserveBreach(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[#92400E]"
             />
-          </div>
+            <span>
+              <strong>Peringatan cadangan kas:</strong> Transaksi ini akan
+              menurunkan saldo menjadi Rp
+              {projectedBalanceRp.toLocaleString("id-ID")} (di bawah cadangan
+              minimum Rp{minSafeCashReserveRp.toLocaleString("id-ID")}). Saya
+              menyetujui pencatatan pengeluaran manual ini.
+            </span>
+          </label>
+        )}
 
-          <div>
-            <label className="block font-semibold text-slate-700">Kategori</label>
-            <input
-              required
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700">Keterangan</label>
-            <input
-              placeholder="Misal: Settlement Shopee minggu ini / biaya sewa gudang"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Menyimpan..." : "Simpan Transaksi Kas"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={
+              saving ||
+              exceedsBalance ||
+              (breachesReserve && !confirmReserveBreach)
+            }
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Menyimpan..." : "Simpan Transaksi Kas"}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -899,7 +1238,7 @@ interface QuickSaleModalProps {
     mode: "RECORD_SALE";
     quantity: number;
     channel: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function QuickSaleModal({
@@ -907,11 +1246,13 @@ export function QuickSaleModal({
   onClose,
   onSubmit,
 }: QuickSaleModalProps) {
+  const idPrefix = useId();
   const availableProducts = products.filter((p) => p.currentStock > 0);
   const [productId, setProductId] = useState(availableProducts[0]?.id || "");
   const [quantity, setQuantity] = useState(1);
   const [channel, setChannel] = useState("Shopee Mall UMKM");
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const selected = availableProducts.find((p) => p.id === productId);
   const effectiveUnitPrice = selected
@@ -927,152 +1268,149 @@ export function QuickSaleModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selected || quantity < 1) return;
+    setFormError(null);
+    if (!selected || quantity < 1) {
+      setFormError("Pilih produk dengan stok tersedia dan jumlah minimal 1.");
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         productId: selected.id,
         mode: "RECORD_SALE",
-        quantity: Math.min(selected.currentStock, quantity),
+        quantity,
         channel,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal mencatat penjualan.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+    <ModalShell
+      title="Catat Penjualan / Pesanan Pembeli"
+      subtitle="Otomatis potong stok, tambah Kas Masuk, dan rekam pesanan sintetis."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-prod`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Pilih Produk yang Dibeli
+          </label>
+          <select
+            id={`${idPrefix}-prod`}
+            value={productId}
+            onChange={(e) => {
+              setProductId(e.target.value);
+              setQuantity(1);
+              setFormError(null);
+            }}
+            className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] bg-white px-3 py-2 text-sm text-[#0F172A]"
+          >
+            {availableProducts.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} (Stok {p.currentStock} {p.unit})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Catat Penjualan / Pesanan Pembeli
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Otomatis potong stok, tambah Kas Masuk, dan rekam order pembeli.
-            </p>
+            <label
+              htmlFor={`${idPrefix}-qty`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Jumlah Beli ({selected?.unit || "pcs"})
+            </label>
+            <input
+              id={`${idPrefix}-qty`}
+              type="number"
+              min={1}
+              max={selected?.currentStock || 1}
+              value={quantity}
+              onChange={(e) => setQuantity(Number(e.target.value || 1))}
+              className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-bold text-[#0F172A] tabular-nums"
+            />
           </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-ch`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kanal Penjualan
+            </label>
+            <select
+              id={`${idPrefix}-ch`}
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+              className="mt-1 min-h-[42px] w-full rounded-xl border border-[#D7E0EB] bg-white px-3 py-2 text-sm text-[#0F172A]"
+            >
+              <option>Shopee Mall UMKM</option>
+              <option>Tokopedia</option>
+              <option>TikTok Shop</option>
+              <option>WhatsApp / Kasir Toko</option>
+            </select>
+          </div>
+        </div>
+
+        {selected && (
+          <div className="rounded-xl border border-blue-200 bg-[#EFF6FF] p-3 tabular-nums">
+            <div className="flex items-center justify-between text-xs text-[#475569]">
+              <span>Harga Satuan ({selected.sku})</span>
+              <span className="font-semibold text-[#0F172A]">
+                Rp{effectiveUnitPrice.toLocaleString("id-ID")}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center justify-between text-sm font-bold text-[#1D4ED8]">
+              <span>Total Masuk ke Buku Kas</span>
+              <span>+Rp{estTotalRp.toLocaleString("id-ID")}</span>
+            </div>
+            <div className="mt-1.5 border-t border-blue-200/70 pt-1.5 text-xs text-[#475569]">
+              Sisa stok setelah terjual:{" "}
+              <strong
+                className={willDropLow ? "text-[#B91C1C]" : "text-[#0F172A]"}
+              >
+                {projectedStock} {selected.unit}
+              </strong>{" "}
+              (min ROP {selected.reorderPoint})
+              {willDropLow && (
+                <span className="ml-1 font-semibold text-[#B91C1C]">
+                  - Menurun ke stok menipis.
+                </span>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !selected}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Mencatat..." : "Simpan Penjualan"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Pilih Produk yang Dibeli
-            </label>
-            <select
-              value={productId}
-              onChange={(e) => {
-                setProductId(e.target.value);
-                setQuantity(1);
-              }}
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 focus:border-blue-600 focus:outline-none"
-            >
-              {availableProducts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} (Stok {p.currentStock} {p.unit})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Jumlah Beli ({selected?.unit || "pcs"})
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={selected?.currentStock || 1}
-                value={quantity}
-                onChange={(e) =>
-                  setQuantity(
-                    Math.max(
-                      1,
-                      Math.min(
-                        selected?.currentStock || 1,
-                        Number(e.target.value || 1)
-                      )
-                    )
-                  )
-                }
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-bold tabular-nums focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Kanal Penjualan
-              </label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 focus:border-blue-600 focus:outline-none"
-              >
-                <option>Shopee Mall UMKM</option>
-                <option>Tokopedia</option>
-                <option>TikTok Shop</option>
-                <option>WhatsApp / Kasir Toko</option>
-              </select>
-            </div>
-          </div>
-
-          {selected && (
-            <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3 tabular-nums">
-              <div className="flex items-center justify-between text-[11px] text-slate-600">
-                <span>Harga Satuan ({selected.sku})</span>
-                <span className="font-semibold text-slate-900">
-                  Rp{effectiveUnitPrice.toLocaleString("id-ID")}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-xs font-extrabold text-blue-700">
-                <span>Total Masuk ke Buku Kas</span>
-                <span>+Rp{estTotalRp.toLocaleString("id-ID")}</span>
-              </div>
-              <div className="mt-1.5 border-t border-blue-200/70 pt-1.5 text-[11px] text-slate-600">
-                Sisa stok setelah terjual:{" "}
-                <strong
-                  className={willDropLow ? "text-rose-700" : "text-slate-900"}
-                >
-                  {projectedStock} {selected.unit}
-                </strong>{" "}
-                (min ROP {selected.reorderPoint})
-                {willDropLow && (
-                  <span className="ml-1 font-semibold text-rose-700">
-                    - Memicu peringatan proaktif Agen AI!
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !selected}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Mencatat..." : "Simpan Penjualan"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -1086,7 +1424,7 @@ interface EditSupplierModalProps {
     email: string;
     leadTimeDays: number;
     paymentTerms: string;
-  }) => Promise<void>;
+  }) => Promise<ModalSubmitResult>;
 }
 
 export function EditSupplierModal({
@@ -1094,19 +1432,25 @@ export function EditSupplierModal({
   onClose,
   onSubmit,
 }: EditSupplierModalProps) {
+  const idPrefix = useId();
   const [name, setName] = useState(supplier.name);
   const [city, setCity] = useState(supplier.city);
   const [email, setEmail] = useState(supplier.email);
   const [leadTimeDays, setLeadTimeDays] = useState(supplier.leadTimeDays);
   const [paymentTerms, setPaymentTerms] = useState(supplier.paymentTerms);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) return;
+    setFormError(null);
+    if (!name.trim() || !email.trim()) {
+      setFormError("Nama pemasok dan email sintetis wajib diisi.");
+      return;
+    }
     setSaving(true);
     try {
-      await onSubmit({
+      const res = await onSubmit({
         supplierId: supplier.id,
         name,
         city,
@@ -1114,110 +1458,122 @@ export function EditSupplierModal({
         leadTimeDays,
         paymentTerms,
       });
-      onClose();
+      if (res.ok) {
+        onClose();
+      } else {
+        setFormError(res.error || "Gagal memperbarui data pemasok.");
+      }
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-5 py-3.5">
+    <ModalShell
+      title="Edit Data Mitra Pemasok B2B"
+      subtitle={<span className="font-mono">{supplier.id}</span>}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        <ModalInlineError message={formError} />
+
+        <div>
+          <label
+            htmlFor={`${idPrefix}-name`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Nama Perusahaan / Pemasok
+          </label>
+          <input
+            id={`${idPrefix}-name`}
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Edit Data Mitra Pemasok B2B
-            </h3>
-            <p className="font-mono text-[11px] text-slate-500">
-              {supplier.id}
-            </p>
+            <label
+              htmlFor={`${idPrefix}-city`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Kota
+            </label>
+            <input
+              id={`${idPrefix}-city`}
+              required
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+            />
           </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-lead`}
+              className="block font-semibold text-[#0F172A]"
+            >
+              Estimasi Kirim (Hari)
+            </label>
+            <input
+              id={`${idPrefix}-lead`}
+              type="number"
+              min={1}
+              max={30}
+              value={leadTimeDays}
+              onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
+              className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm font-semibold text-[#0F172A] tabular-nums"
+            />
+          </div>
+        </div>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-email`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Email Tampilan PO Sintetis (@demo.kasstok.id)
+          </label>
+          <input
+            id={`${idPrefix}-email`}
+            required
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 font-mono text-sm text-[#0F172A]"
+          />
+        </div>
+        <div>
+          <label
+            htmlFor={`${idPrefix}-terms`}
+            className="block font-semibold text-[#0F172A]"
+          >
+            Syarat Pembayaran
+          </label>
+          <input
+            id={`${idPrefix}-terms`}
+            value={paymentTerms}
+            onChange={(e) => setPaymentTerms(e.target.value)}
+            className="mt-1 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] px-3 py-2 text-sm text-[#0F172A]"
+          />
+        </div>
+
+        <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70"
+            className="min-h-[44px] rounded-xl border border-[#D7E0EB] px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <X className="h-4 w-4" />
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
+          >
+            {saving ? "Menyimpan..." : "Simpan Perubahan"}
           </button>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3 p-5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Nama Perusahaan / Pemasok
-            </label>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700">Kota</label>
-              <input
-                required
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700">
-                Estimasi Kirim (Hari)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={30}
-                value={leadTimeDays}
-                onChange={(e) => setLeadTimeDays(Number(e.target.value || 1))}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold tabular-nums focus:border-blue-600 focus:outline-none"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Email Penerima PO (Resend)
-            </label>
-            <input
-              required
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700">
-              Syarat Pembayaran
-            </label>
-            <input
-              value={paymentTerms}
-              onChange={(e) => setPaymentTerms(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Batal
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="rounded-xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              {saving ? "Menyimpan..." : "Simpan Perubahan"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 }

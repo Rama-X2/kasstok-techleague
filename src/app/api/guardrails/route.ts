@@ -1,57 +1,102 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDatabase, updateGuardrails } from "@/lib/db/store";
-import { GuardrailPolicy } from "@/types/kasstok";
+import {
+  buildRuntimeInfo,
+  sanitizeDatabaseForClient,
+  updateGuardrailsInSession,
+} from "@/lib/db/store";
+import {
+  attachSessionResponseHeaders,
+  resolveSessionFromRequest,
+} from "@/lib/session";
+import {
+  asOptionalVersion,
+  assertSyntheticDemoEmail,
+  asSafeInteger,
+  readJsonBodyWithLimit,
+  toSafeErrorPayload,
+  ValidationError,
+} from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
 export async function PATCH(req: NextRequest) {
+  const session = resolveSessionFromRequest(req);
   try {
-    const patch = (await req.json()) as Partial<GuardrailPolicy>;
-    const updated = await updateGuardrails({
-      ...(typeof patch.maxAutoSpendRp === "number"
-        ? { maxAutoSpendRp: Math.max(0, Math.round(patch.maxAutoSpendRp)) }
-        : {}),
-      ...(typeof patch.minSafeCashReserveRp === "number"
-        ? {
-            minSafeCashReserveRp: Math.max(
-              0,
-              Math.round(patch.minSafeCashReserveRp)
-            ),
-          }
-        : {}),
-      ...(typeof patch.maxAutoDiscountPercent === "number"
-        ? {
-            maxAutoDiscountPercent: Math.min(
-              60,
-              Math.max(0, Math.round(patch.maxAutoDiscountPercent))
-            ),
-          }
-        : {}),
-      ...(typeof patch.requireApprovalForExternalWebhook === "boolean"
-        ? {
-            requireApprovalForExternalWebhook:
-              patch.requireApprovalForExternalWebhook,
-          }
-        : {}),
-      ...(typeof patch.alertRecipientEmail === "string" &&
-      patch.alertRecipientEmail.trim()
-        ? { alertRecipientEmail: patch.alertRecipientEmail.trim() }
-        : {}),
-    });
+    const body = await readJsonBodyWithLimit(req, 32 * 1024);
 
-    return NextResponse.json({
-      guardrails: updated,
-      db: getDatabase(),
-    });
-  } catch (err) {
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Gagal memperbarui Policy Guardrails.",
-      },
-      { status: 400 }
+    const patch: {
+      maxAutoSpendRp?: number;
+      minSafeCashReserveRp?: number;
+      maxAutoDiscountPercent?: number;
+      requireApprovalForExternalWebhook?: boolean;
+      alertRecipientEmail?: string;
+    } = {};
+
+    if (body.maxAutoSpendRp !== undefined) {
+      patch.maxAutoSpendRp = asSafeInteger(body.maxAutoSpendRp, {
+        field: "maxAutoSpendRp",
+        min: 0,
+        max: 1_000_000_000,
+      });
+    }
+    if (body.minSafeCashReserveRp !== undefined) {
+      patch.minSafeCashReserveRp = asSafeInteger(body.minSafeCashReserveRp, {
+        field: "minSafeCashReserveRp",
+        min: 0,
+        max: 1_000_000_000,
+      });
+    }
+    if (body.maxAutoDiscountPercent !== undefined) {
+      patch.maxAutoDiscountPercent = asSafeInteger(
+        body.maxAutoDiscountPercent,
+        {
+          field: "maxAutoDiscountPercent",
+          min: 0,
+          max: 60,
+        }
+      );
+    }
+    if (body.requireApprovalForExternalWebhook !== undefined) {
+      if (typeof body.requireApprovalForExternalWebhook !== "boolean") {
+        throw new ValidationError(
+          "Kolom requireApprovalForExternalWebhook harus berupa boolean."
+        );
+      }
+      if (body.requireApprovalForExternalWebhook === false) {
+        throw new ValidationError(
+          "Pada mode demo, otorisasi Human-in-the-Loop untuk pengiriman surel eksternal bersifat wajib dan tidak dapat dinonaktifkan."
+        );
+      }
+      patch.requireApprovalForExternalWebhook = true;
+    }
+    if (body.alertRecipientEmail !== undefined) {
+      patch.alertRecipientEmail = assertSyntheticDemoEmail(
+        body.alertRecipientEmail,
+        "Email notifikasi"
+      );
+    }
+
+    const expectedVersion = asOptionalVersion(body.expectedVersion);
+
+    const { guardrails, snapshot } = await updateGuardrailsInSession(
+      session.sessionId,
+      patch,
+      expectedVersion
     );
+
+    const res = NextResponse.json({
+      guardrails,
+      db: sanitizeDatabaseForClient(snapshot.db),
+      version: snapshot.version,
+      runtimeInfo: buildRuntimeInfo(snapshot),
+    });
+    return attachSessionResponseHeaders(res, req, session);
+  } catch (err) {
+    const mapped = toSafeErrorPayload(err);
+    const res = NextResponse.json(mapped.body, {
+      status: mapped.status,
+      headers: mapped.headers,
+    });
+    return attachSessionResponseHeaders(res, req, session);
   }
 }

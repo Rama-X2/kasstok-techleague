@@ -1,30 +1,52 @@
+import crypto from "node:crypto";
 import {
-  addPendingApproval,
-  appendAuditLog,
-  finalizePurchaseOrderExecution,
-  flushDatabaseToCloud,
-  getDatabase,
-  loadDatabase,
-  recordEmailDispatch,
-  recordGeneratedReport,
-  saveDatabase,
+  addPendingApprovalToDraft,
+  appendAuditLogToDraft,
+  commitSessionMutation,
+  enforceRateLimit,
+  loadSessionSnapshot,
+  recalculateAllProductStatuses,
+  recordEmailDispatchToDraft,
+  recordGeneratedReportToDraft,
+  SessionSnapshot,
 } from "@/lib/db/store";
 import {
   BusinessReportType,
-  DiscountItemPlan,
   EmailDispatchRecord,
+  EmailDispatchStatus,
   GeneratedReport,
+  KasStokDatabase,
   LowStockAlertItem,
   PendingApproval,
   PurchaseOrder,
   PurchaseOrderItem,
+  PurchaseOrderStatus,
 } from "@/types/kasstok";
 import { calculateDailyCsvRecap } from "@/lib/daily-recap";
 import {
   buildLowStockAlertEmailHtml,
+  buildPromoCampaignEmailHtml,
   buildPurchaseOrderEmailHtml,
   sendResendEmail,
+  SendResendEmailParams,
 } from "./email";
+import {
+  computeCashPolicy,
+  computeDaysOfCover,
+  computeUnitEconomics,
+  evaluateDiscountPolicy,
+  evaluatePoPolicy,
+  RestockSimulationResult,
+  simulateRestockPlanPure,
+} from "./policy";
+import {
+  assertSyntheticDemoEmail,
+  BusinessRuleError,
+  jakartaDateSlug,
+  makeUniqueId,
+  StoreConflictError,
+  ValidationError,
+} from "@/lib/validation";
 
 export type ToolCategory = "SAFE_READ" | "SAFE_COMPUTE" | "CRITICAL_WRITE";
 
@@ -48,7 +70,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "get_inventory_status",
     description:
-      "Membaca data inventori gudang UMKM dari basis data, termasuk stok saat ini, reorder point, laju penjualan harian, harga modal/jual, dan status kesehatan stok (CRITICAL_LOW, LOW, HEALTHY, DEAD_STOCK).",
+      "Membaca data inventori gudang UMKM dari basis data, termasuk stok saat ini, ambang reorder point (ROP), laju penjualan harian, hari cakupan stok (null jika penjualan nol), harga modal/jual, dan status kesehatan stok (CRITICAL_LOW, LOW, HEALTHY, DEAD_STOCK).",
     parameters: {
       type: "object",
       properties: {
@@ -66,7 +88,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "get_cashflow_summary",
     description:
-      "Mengecek posisi saldo kas aktif toko, kas yang sedang dicadangkan, tagihan jatuh tempo, alamat email notifikasi, serta batas anggaran belanja aman sesuai Policy Guardrail.",
+      "Mengecek posisi saldo kas aktif toko, ruang belanja aman di atas cadangan kas minimum, utang usaha terpisah, alamat email notifikasi sintetis, serta parameter Policy Guardrail.",
     parameters: {
       type: "object",
       properties: {},
@@ -76,7 +98,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "compare_supplier_offers",
     description:
-      "Membandingkan penawaran harga grosir, MOQ, waktu pengiriman (lead time), alamat email, dan skor keandalan antar pemasok B2B untuk daftar produk tertentu.",
+      "Membandingkan penawaran harga grosir, MOQ, waktu pengiriman (lead time), alamat email sintetis, dan skor keandalan antar pemasok B2B untuk daftar produk tertentu.",
     parameters: {
       type: "object",
       properties: {
@@ -94,14 +116,14 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "analyze_sales_csv_report",
     description:
-      "Membaca dan memproses isi berkas CSV rekap pesanan marketplace harian (format baris: sku,qty_sold,channel) untuk mengevaluasi dampak penurunan stok dan mendeteksi SKU baru yang jatuh ke status kritis.",
+      "Membaca dan memproses isi berkas CSV rekap pesanan marketplace harian (format baris: sku,qty_sold,channel atau EXPENSE,nominal,keterangan) secara menyeluruh untuk mengevaluasi dampak penurunan stok dan mendeteksi SKU baru yang jatuh ke status kritis.",
     parameters: {
       type: "object",
       properties: {
         csv_content: {
           type: "string",
           description:
-            "Isi teks mentah dari berkas CSV laporan penjualan harian yang diunggah pengguna.",
+            "Isi teks berkas CSV laporan penjualan harian yang diunggah pengguna.",
         },
       },
       required: ["csv_content"],
@@ -111,14 +133,20 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "simulate_restock_plan",
     description:
-      "Menghitung simulasi alokasi pembelian restock paling optimal berdasarkan urgensi kehabisan stok, kecepatan penjualan, MOQ supplier, dan batas anggaran kas maksimal.",
+      "Menghitung simulasi alokasi pembelian restock sesuai ruang kas aman, plafon anggaran, MOQ pemasok, waktu kirim, dan hari cakupan stok (mendukung satu SKU tertentu via product_ids atau multi-SKU).",
     parameters: {
       type: "object",
       properties: {
         max_budget_rp: {
           type: "number",
           description:
-            "Batas maksimal anggaran belanja restock dalam Rupiah (misal 3000000).",
+            "Batas maksimal anggaran belanja restock dalam Rupiah (misal 500000 atau 350000; 0 berarti tidak ada anggaran).",
+        },
+        product_ids: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Opsional: daftar ID produk atau kode SKU spesifik yang ingin disimulasikan (misal ['PRD-002'] atau ['FAS-Pash-Htm']).",
         },
       },
       required: ["max_budget_rp"],
@@ -128,22 +156,22 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "create_and_send_po",
     description:
-      "AKSI KRITIS: Membuat draf Purchase Order (PO) pengadaan stok dan mengirimkannya ke Email pemasok melalui Resend Email API. Wajib ditahan di gerbang Human-in-the-Loop (HITL).",
+      "AKSI KRITIS: Membuat draf Purchase Order (PO) pengadaan stok dan menyiapkan pengiriman surel pemasok melalui Resend Email API. Wajib ditahan di gerbang Human-in-the-Loop (HITL) dan tidak boleh melampaui ruang kas aman.",
     parameters: {
       type: "object",
       properties: {
         supplier_id: {
           type: "string",
-          description: "ID supplier tujuan (misal 'SUP-BDG-01' atau 'SUP-JKT-02').",
+          description: "ID supplier tujuan yang valid (misal 'SUP-BDG-01' atau 'SUP-SBY-03').",
         },
         items: {
           type: "array",
-          description: "Daftar item dan kuantitas yang dipesan ke supplier tersebut.",
+          description: "Daftar item dan kuantitas bulat positif sesuai MOQ yang dipesan ke supplier tersebut.",
           items: {
             type: "object",
             properties: {
-              product_id: { type: "string", description: "ID produk (misal 'PRD-001')." },
-              quantity: { type: "number", description: "Jumlah unit yang dipesan." },
+              product_id: { type: "string", description: "ID produk (misal 'PRD-002')." },
+              quantity: { type: "number", description: "Jumlah unit bulat positif yang dipesan." },
             },
             required: ["product_id", "quantity"],
           },
@@ -165,13 +193,13 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "send_low_stock_alert_email",
     description:
-      "AKSI KRITIS: Menyiapkan dan mengirim Email Peringatan Stok Menipis via Resend Email API berisi daftar SKU yang kritis, estimasi hari habis, dan saran pemasok ke email pemilik toko / tim gudang. Wajib melewati verifikasi Human-in-the-Loop.",
+      "AKSI KRITIS: Menyiapkan draf Email Peringatan Stok Menipis via Resend Email API berisi daftar SKU kritis, hari cakupan stok, dan saran pemasok. Wajib melewati verifikasi Human-in-the-Loop.",
     parameters: {
       type: "object",
       properties: {
         recipient_email: {
           type: "string",
-          description: "Alamat email tujuan (kosongkan untuk memakai email pemilik di guardrail).",
+          description: "Alamat email tampilan sintetis (@demo.kasstok.id); kosongkan untuk memakai email pemilik di guardrail.",
         },
         subject: {
           type: "string",
@@ -194,7 +222,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "apply_deadstock_discount",
     description:
-      "AKSI KRITIS: Menerapkan diskon cuci gudang untuk mencairkan produk dead-stock dan menyiarkan kampanye promo melalui Resend Email API. Wajib melewati evaluasi Human-in-the-Loop.",
+      "AKSI KRITIS: Mengajukan diskon cuci gudang untuk produk berstatus DEAD_STOCK dalam plafon keras demo dan di atas HPP modal, serta menyiarkan promo via Resend Email API. Wajib melewati verifikasi Human-in-the-Loop.",
     parameters: {
       type: "object",
       properties: {
@@ -218,7 +246,7 @@ export const AGENT_TOOL_DECLARATIONS = [
               product_id: { type: "string" },
               discount_percent: {
                 type: "number",
-                description: "Persentase diskon (1 sampai 60).",
+                description: "Persentase diskon bulat positif dalam plafon demo dan tetap di atas HPP.",
               },
             },
             required: ["product_id", "discount_percent"],
@@ -264,7 +292,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "get_customer_orders_summary",
     description:
-      "Membaca data pesanan pembeli sintetis (Customer Orders) dari basis data: jumlah total order, jumlah pembeli unik (berapa orang yang sudah melakukan order), jumlah pembeli repeat order, total unit terjual, omzet, laba, rincian per kanal (Shopee, Tokopedia, TikTok Shop, Kasir Toko), dan daftar pesanan terbaru.",
+      "Membaca data pesanan pembeli sintetis (Customer Orders) dari basis data: jumlah total order, jumlah pembeli unik, jumlah pembeli repeat order, total unit terjual, omzet, laba, rincian per kanal (Shopee, Tokopedia, TikTok Shop, Kasir Toko), dan daftar pesanan terbaru.",
     parameters: {
       type: "object",
       properties: {
@@ -285,7 +313,7 @@ export const AGENT_TOOL_DECLARATIONS = [
     type: "function" as const,
     name: "generate_business_report",
     description:
-      "Menyusun dokumen laporan bisnis resmi siap unduh dalam format PDF (cetak), Microsoft Excel (.xlsx), Microsoft Word (.docx), dan CSV berdasarkan data riil di basis data KasStok. Gunakan tool ini setiap kali pengguna meminta dokumen laporan penjualan/order, laporan stok barang, laporan pemesanan (PO), atau laporan ringkasan eksekutif dalam format PDF, Excel, Word, atau dokumen resmi.",
+      "Menyusun dokumen laporan bisnis resmi siap unduh dalam format PDF (cetak), Microsoft Excel (.xlsx), Microsoft Word (.docx), dan CSV berdasarkan data riil di basis data KasStok.",
     parameters: {
       type: "object",
       properties: {
@@ -298,7 +326,7 @@ export const AGENT_TOOL_DECLARATIONS = [
             "EXECUTIVE_SUMMARY",
           ],
           description:
-            "Jenis dokumen laporan: SALES_ORDERS (laporan penjualan & jumlah pembeli/order), INVENTORY_STOCK (laporan kondisi stok gudang, kritis & dead-stock), PROCUREMENT_PO (laporan pemesanan Purchase Order & email pemasok), atau EXECUTIVE_SUMMARY (ringkasan eksekutif gabungan kas, penjualan, stok, dan PO).",
+            "Jenis dokumen laporan: SALES_ORDERS, INVENTORY_STOCK, PROCUREMENT_PO, atau EXECUTIVE_SUMMARY.",
         },
         custom_title: {
           type: "string",
@@ -310,18 +338,117 @@ export const AGENT_TOOL_DECLARATIONS = [
   },
 ];
 
+export interface ToolExecutionContext {
+  planId?: string;
+  sourceRunId?: string;
+  explicitCeilingRp?: number | null;
+  planAlreadyCommittedRp?: number;
+  supersedeApprovalId?: string;
+  revisionReason?: string;
+  revisionChanges?: string[];
+  lastSimulation?: RestockSimulationResult;
+  rawCsvFromServer?: string;
+}
+
 export interface ToolExecutionOutcome {
   result: Record<string, unknown>;
   triggeredApproval?: PendingApproval;
   generatedReport?: GeneratedReport;
+  simulationResult?: RestockSimulationResult;
+}
+
+function sha256Short(input: unknown): string {
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(input))
+    .digest("hex")
+    .slice(0, 24);
+}
+
+/**
+ * Computes a deterministic basis fingerprint for a draft so approval detects if
+ * underlying prices, supplier offers, products, or key policy caps drifted before execution.
+ */
+export function computeApprovalBasisFingerprint(
+  db: KasStokDatabase,
+  payload: PendingApproval["payload"]
+): string {
+  if (payload.kind === "CREATE_AND_SEND_PO") {
+    const sup = db.suppliers.find((s) => s.id === payload.supplierId);
+    const itemsBasis = payload.items.map((item) => {
+      const prod = db.products.find((p) => p.id === item.productId);
+      const offer = sup?.offers.find((o) => o.productId === item.productId);
+      return {
+        productId: item.productId,
+        exists: Boolean(prod),
+        offerPrice: offer?.wholesalePriceRp ?? null,
+        offerMoq: offer?.moq ?? null,
+      };
+    });
+    return sha256Short({
+      kind: payload.kind,
+      supplierId: payload.supplierId,
+      supplierExists: Boolean(sup),
+      itemsBasis,
+      minSafeCashReserveRp: db.guardrails.minSafeCashReserveRp,
+      maxAutoSpendRp: db.guardrails.maxAutoSpendRp,
+    });
+  }
+
+  if (payload.kind === "APPLY_DEADSTOCK_DISCOUNT") {
+    const itemsBasis = payload.items.map((item) => {
+      const prod = db.products.find((p) => p.id === item.productId);
+      return {
+        productId: item.productId,
+        exists: Boolean(prod),
+        status: prod?.status ?? null,
+        costPriceRp: prod?.costPriceRp ?? null,
+        sellingPriceRp: prod?.sellingPriceRp ?? null,
+      };
+    });
+    return sha256Short({
+      kind: payload.kind,
+      itemsBasis,
+      maxAutoDiscountPercent: db.guardrails.maxAutoDiscountPercent,
+    });
+  }
+
+  const itemsBasis = payload.items.map((item) => {
+    const prod = db.products.find((p) => p.id === item.productId);
+    return {
+      productId: item.productId,
+      exists: Boolean(prod),
+    };
+  });
+  return sha256Short({
+    kind: payload.kind,
+    itemsBasis,
+  });
+}
+
+function mapDispatchStatusToPoStatus(
+  status: EmailDispatchStatus
+): PurchaseOrderStatus {
+  switch (status) {
+    case "ACCEPTED":
+      return "APPROVED_SENT";
+    case "SIMULATED":
+      return "APPROVED_SIMULATED";
+    case "FAILED":
+      return "APPROVED_EMAIL_FAILED";
+    case "UNKNOWN":
+      return "APPROVED_EMAIL_UNKNOWN";
+    case "PENDING":
+      return "APPROVED_EMAIL_PENDING";
+  }
 }
 
 export function executeAgentTool(
+  db: KasStokDatabase,
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  context?: ToolExecutionContext
 ): ToolExecutionOutcome {
-  const db = getDatabase();
-
   if (toolName === "get_inventory_status") {
     const filter = String(args.filter || "ALL");
     const filtered = db.products.filter((p) => {
@@ -338,59 +465,83 @@ export function executeAgentTool(
       result: {
         filter,
         totalMatchedSku: filtered.length,
-        items: filtered.map((p) => ({
-          id: p.id,
-          sku: p.sku,
-          name: p.name,
-          category: p.category,
-          currentStock: p.currentStock,
-          reorderPoint: p.reorderPoint,
-          optimalStock: p.optimalStock,
-          dailySalesVelocity: p.dailySalesVelocity,
-          estimatedDaysUntilStockout:
-            p.dailySalesVelocity > 0
-              ? Number((p.currentStock / p.dailySalesVelocity).toFixed(1))
-              : 999,
-          daysSinceLastSale: p.daysSinceLastSale,
-          costPriceRp: p.costPriceRp,
-          sellingPriceRp: p.sellingPriceRp,
-          activeDiscountPercent: p.activeDiscountPercent,
-          status: p.status,
-        })),
+        metricDefinitions: {
+          reorderPoint:
+            "Ambang stok minimum (unit) yang memicu status menipis/kritis, berbeda dari hari cakupan stok.",
+          daysOfCover:
+            "Estimasi hari cakupan stok saat ini berdasarkan laju penjualan harian (null jika penjualan harian nol).",
+        },
+        items: filtered.map((p) => {
+          const daysOfCover = computeDaysOfCover(p);
+          return {
+            id: p.id,
+            sku: p.sku,
+            name: p.name,
+            category: p.category,
+            currentStock: p.currentStock,
+            reorderPoint: p.reorderPoint,
+            optimalStock: p.optimalStock,
+            dailySalesVelocity: p.dailySalesVelocity,
+            daysOfCover,
+            estimatedDaysUntilStockout: daysOfCover,
+            daysSinceLastSale: p.daysSinceLastSale,
+            costPriceRp: p.costPriceRp,
+            sellingPriceRp: p.sellingPriceRp,
+            activeDiscountPercent: p.activeDiscountPercent,
+            status: p.status,
+          };
+        }),
       },
     };
   }
 
   if (toolName === "get_cashflow_summary") {
-    const safeSpendableRp = Math.max(
-      0,
-      db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp
+    const policy = computeCashPolicy(
+      db.store,
+      db.guardrails,
+      context?.explicitCeilingRp
     );
     return {
       result: {
         storeName: db.store.storeName,
-        cashBalanceRp: db.store.cashBalanceRp,
+        cashBalanceRp: policy.cashBalanceRp,
         reservedCashRp: db.store.reservedCashRp,
-        pendingPayablesRp: db.store.pendingPayablesRp,
+        pendingPayablesRp: policy.pendingPayablesRp,
+        pendingPayablesNote: policy.pendingPayablesNote,
         alertRecipientEmail: db.guardrails.alertRecipientEmail,
         guardrailPolicies: {
-          maxAutoSpendRp: db.guardrails.maxAutoSpendRp,
-          minSafeCashReserveRp: db.guardrails.minSafeCashReserveRp,
-          maxAutoDiscountPercent: db.guardrails.maxAutoDiscountPercent,
-          requireApprovalForExternalWebhook:
-            db.guardrails.requireApprovalForExternalWebhook,
+          maxAutoSpendRp: policy.maxAutoSpendRp,
+          maxAutoSpendMeaning:
+            "Ambang eskalasi risiko: di atas angka ini wajib konfirmasi ekstra pemilik; semua aksi kritis tetap memerlukan HITL.",
+          minSafeCashReserveRp: policy.minSafeCashReserveRp,
+          maxAutoDiscountPercent: policy.maxAutoDiscountPercent,
+          maxAutoDiscountMeaning:
+            "Plafon keras diskon promo mode demo; harga setelah diskon wajib di atas HPP produk.",
+          requireApprovalForExternalWebhook: true,
         },
-        recommendedMaxSafeSpendRp: safeSpendableRp,
+        spendableRoomRp: policy.spendableRoomRp,
+        recommendedMaxSafeSpendRp: policy.spendableRoomRp,
+        effectiveCeilingRp: policy.effectiveCeilingRp,
+        reserveBreached: policy.reserveBreached,
+        reserveDeficitRp: policy.reserveDeficitRp,
       },
     };
   }
 
   if (toolName === "analyze_sales_csv_report") {
-    const rawCsv = String(args.csv_content || "").trim();
-    const recap = calculateDailyCsvRecap(rawCsv, db.products);
+    const rawCsv = (
+      context?.rawCsvFromServer ?? String(args.csv_content || "")
+    ).trim();
+    const recap = calculateDailyCsvRecap(
+      rawCsv,
+      db.products,
+      db.store.cashBalanceRp
+    );
 
     return {
       result: {
+        isValid: recap.isValid,
+        validationErrors: recap.errors,
         processedRowCount: recap.salesRows.length,
         totalUnitsSold: recap.totalUnitsSold,
         totalGrossSalesRp: recap.grossRevenueRp,
@@ -400,6 +551,8 @@ export function executeAgentTool(
         totalOperationalExpensesRp: recap.totalExpensesRp,
         netCashflowRp: recap.netCashflowRp,
         urgentProductIds: recap.urgentProductIds,
+        syntheticBuyerAssumptionNote: recap.syntheticBuyerAssumptionNote,
+        costBasisNote: recap.costBasisNote,
         rows: recap.salesRows,
         expenses: recap.expenseRows,
       },
@@ -418,10 +571,13 @@ export function executeAgentTool(
             .map((p) => p.id);
 
     const comparisons = targetIds.map((pid) => {
-      const product = db.products.find((p) => p.id === pid);
+      const product = db.products.find(
+        (p) => p.id === pid || p.sku.toLowerCase() === pid.toLowerCase()
+      );
+      const resolvedPid = product?.id ?? pid;
       const supplierQuotes = db.suppliers
         .flatMap((sup) => {
-          const offer = sup.offers.find((o) => o.productId === pid);
+          const offer = sup.offers.find((o) => o.productId === resolvedPid);
           if (!offer) return [];
           return [
             {
@@ -437,12 +593,22 @@ export function executeAgentTool(
             },
           ];
         })
-        .sort((a, b) => a.wholesalePriceRp - b.wholesalePriceRp);
+        .sort((a, b) => {
+          if (a.wholesalePriceRp !== b.wholesalePriceRp) {
+            return a.wholesalePriceRp - b.wholesalePriceRp;
+          }
+          if (a.leadTimeDays !== b.leadTimeDays) {
+            return a.leadTimeDays - b.leadTimeDays;
+          }
+          return b.reliabilityScore - a.reliabilityScore;
+        });
 
       return {
-        productId: pid,
+        productId: resolvedPid,
+        sku: product?.sku ?? pid,
         productName: product?.name ?? pid,
         currentStock: product?.currentStock ?? 0,
+        daysOfCover: product ? computeDaysOfCover(product) : null,
         quotes: supplierQuotes,
         bestValueSupplierId: supplierQuotes[0]?.supplierId ?? null,
       };
@@ -457,7 +623,7 @@ export function executeAgentTool(
   }
 
   if (toolName === "get_recent_transactions") {
-    const limit = Math.min(25, Math.max(1, Number(args.limit ?? 10)));
+    const limit = Math.min(25, Math.max(1, Math.round(Number(args.limit ?? 10))));
     const typeFilter = String(args.type || "ALL");
     const filtered = db.transactions.filter((tx) =>
       typeFilter === "ALL" ? true : tx.type === typeFilter
@@ -508,16 +674,20 @@ export function executeAgentTool(
           supplierName: po.supplierName,
           totalAmountRp: po.totalAmountRp,
           status: po.status,
-          emailDelivered: po.emailDelivered,
+          dispatchStatus: po.dispatchStatus,
           emailMode: po.emailMode,
           approvedAt: po.approvedAt,
+          stockReceiptNote:
+            po.stockReceiptNote ??
+            "Pembelian dan penerimaan disimulasikan saat disetujui",
         })),
         recentEmailDispatches: db.emailDispatches.slice(0, 8).map((e) => ({
           id: e.id,
+          dispatchId: e.dispatchId,
           to: e.to,
           subject: e.subject,
           category: e.category,
-          delivered: e.delivered,
+          dispatchStatus: e.dispatchStatus,
           mode: e.mode,
           sentAt: e.sentAt,
         })),
@@ -527,7 +697,7 @@ export function executeAgentTool(
 
   if (toolName === "get_customer_orders_summary") {
     const channelFilter = String(args.channel || "ALL");
-    const limit = Math.min(25, Math.max(1, Number(args.limit ?? 10)));
+    const limit = Math.min(25, Math.max(1, Math.round(Number(args.limit ?? 10))));
     const orders = db.customerOrders.filter((ord) =>
       channelFilter === "ALL"
         ? true
@@ -590,7 +760,7 @@ export function executeAgentTool(
       result: {
         channelFilter,
         noteSyntheticData:
-          "Seluruh catatan pembeli menggunakan kode pelanggan sintetis anonim (CUST-XXX) tanpa identitas pribadi asli.",
+          "Seluruh catatan pembeli menggunakan kode pelanggan sintetis anonim (CUST-XXX) tanpa identitas pribadi asli. Entri hasil rekap harian memakai asumsi satu entri pesanan sintetis per baris kanal.",
         totalOrdersCount: orders.length,
         uniqueBuyersCount,
         repeatBuyersCount,
@@ -631,13 +801,11 @@ export function executeAgentTool(
     )
       ? (rawType as BusinessReportType)
       : "EXECUTIVE_SUMMARY";
-    const customTitle = String(args.custom_title || "").trim();
+    const customTitle = String(args.custom_title || "").trim().slice(0, 140);
     const fmtRp = (v: number) => `Rp${Math.round(v).toLocaleString("id-ID")}`;
     const nowIso = new Date().toISOString();
-    const reportId = `RPT-${Date.now().toString().slice(-6)}-${Math.random()
-      .toString(36)
-      .slice(2, 5)
-      .toUpperCase()}`;
+    const reportId = makeUniqueId("RPT");
+    const cashPolicy = computeCashPolicy(db.store, db.guardrails);
 
     let report: GeneratedReport;
 
@@ -648,14 +816,16 @@ export function executeAgentTool(
       const totalProfit = orders.reduce((s, o) => s + o.profitRp, 0);
       const totalUnits = orders.reduce((s, o) => s + o.quantity, 0);
       const marginPct =
-        totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 100) : 0;
+        totalRevenue > 0
+          ? Number(((totalProfit / totalRevenue) * 100).toFixed(1))
+          : 0;
 
       report = {
         id: reportId,
         createdAt: nowIso,
         reportType,
         title: customTitle || "Laporan Penjualan & Pesanan Pembeli",
-        subtitle: `Rekapitulasi transaksi order omnichannel ${db.store.storeName} (data sintetis terstruktur).`,
+        subtitle: `Rekapitulasi transaksi order omnichannel ${db.store.storeName} (data sintetis, laba dihitung dari HPP standar produk).`,
         summaryMetrics: [
           {
             label: "Total Pesanan",
@@ -663,8 +833,8 @@ export function executeAgentTool(
             note: `${totalUnits} unit terjual`,
           },
           {
-            label: "Pembeli Unik",
-            value: `${uniqueBuyers} Pembeli`,
+            label: "Kode Pembeli Sintetis",
+            value: `${uniqueBuyers} Kode`,
             note: "Kode anonim CUST-XXX",
           },
           {
@@ -675,7 +845,7 @@ export function executeAgentTool(
           {
             label: "Estimasi Laba Kotor",
             value: fmtRp(totalProfit),
-            note: `Margin rata-rata ${marginPct}%`,
+            note: `Margin ${marginPct}% (HPP standar)`,
           },
         ],
         columns: [
@@ -697,9 +867,9 @@ export function executeAgentTool(
           o.status,
         ]),
         recommendations: [
-          `Tercatat ${uniqueBuyers} pembeli unik dengan total ${orders.length} pesanan senilai ${fmtRp(totalRevenue)}.`,
-          "Pertahankan ketersediaan SKU fast-moving di Shopee, Tokopedia, dan TikTok Shop agar tingkat repeat order terus naik.",
-          "Lakukan rekap CSV penjualan harian setiap malam pada menu Buku Kas agar data order dan stok selalu sinkron.",
+          `Tercatat ${uniqueBuyers} kode pembeli sintetis dengan total ${orders.length} pesanan senilai ${fmtRp(totalRevenue)}.`,
+          "Catatan: Laba kotor dihitung berdasarkan HPP standar produk pada katalog saat ini, bukan HPP rata-rata.",
+          "Lakukan rekap Excel/CSV harian setiap malam pada menu Buku Kas agar data order dan stok selalu sinkron.",
         ],
       };
     } else if (reportType === "INVENTORY_STOCK") {
@@ -718,7 +888,7 @@ export function executeAgentTool(
         .reduce((s, p) => s + p.currentStock * p.costPriceRp, 0);
 
       const statusText = (s: string) => {
-        if (s === "CRITICAL_LOW") return "KRITIS (<2 hr)";
+        if (s === "CRITICAL_LOW") return "KRITIS";
         if (s === "LOW") return "MENIPIS";
         if (s === "DEAD_STOCK") return "DEAD-STOCK";
         return "AMAN";
@@ -729,7 +899,7 @@ export function executeAgentTool(
         createdAt: nowIso,
         reportType,
         title: customTitle || "Laporan Kondisi Stok Barang & Gudang",
-        subtitle: `Audit menyeluruh seluruh SKU gudang ${db.store.storeName}, status Reorder Point, dan modal tertahan.`,
+        subtitle: `Audit menyeluruh seluruh SKU gudang ${db.store.storeName}, ambang Reorder Point, dan valuasi HPP standar.`,
         summaryMetrics: [
           {
             label: "Total SKU Gudang",
@@ -749,7 +919,7 @@ export function executeAgentTool(
           {
             label: "Total Nilai Aset HPP",
             value: fmtRp(totalAssetRp),
-            note: "Valuasi harga modal",
+            note: "HPP standar katalog",
           },
         ],
         columns: [
@@ -758,28 +928,36 @@ export function executeAgentTool(
           "Kategori",
           "Stok / ROP",
           "Laju Jual",
-          "HPP Modal",
+          "HPP Standar",
           "Harga Jual",
           "Status",
         ],
-        rows: products.map((p) => [
-          p.sku,
-          p.name,
-          p.category,
-          `${p.currentStock} / min ${p.reorderPoint} ${p.unit}`,
-          `${p.dailySalesVelocity}/hr`,
-          fmtRp(p.costPriceRp),
-          p.activeDiscountPercent > 0
-            ? `${fmtRp(Math.round(p.sellingPriceRp * (1 - p.activeDiscountPercent / 100)))} (-${p.activeDiscountPercent}%)`
-            : fmtRp(p.sellingPriceRp),
-          statusText(p.status),
-        ]),
+        rows: products.map((p) => {
+          const econ = computeUnitEconomics({
+            sellingPriceRp: p.sellingPriceRp,
+            activeDiscountPercent: p.activeDiscountPercent,
+            costPriceRp: p.costPriceRp,
+            quantity: 1,
+          });
+          return [
+            p.sku,
+            p.name,
+            p.category,
+            `${p.currentStock} / min ${p.reorderPoint} ${p.unit}`,
+            `${p.dailySalesVelocity}/hr`,
+            fmtRp(p.costPriceRp),
+            p.activeDiscountPercent > 0
+              ? `${fmtRp(econ.unitSellingPriceRp)} (-${p.activeDiscountPercent}%)`
+              : fmtRp(p.sellingPriceRp),
+            statusText(p.status),
+          ];
+        }),
         recommendations: [
           criticalCount + lowCount > 0
-            ? `Segera proses pengadaan ulang untuk ${criticalCount} SKU kritis dan ${lowCount} SKU menipis agar tidak kehilangan omzet.`
-            : "Seluruh stok fast-moving berada pada batas aman di atas Reorder Point.",
+            ? `Terdapat ${criticalCount} SKU kritis dan ${lowCount} SKU menipis yang perlu direncanakan pengadaannya sesuai ruang belanja aman ${fmtRp(cashPolicy.spendableRoomRp)}.`
+            : "Seluruh stok fast-moving berada pada batas di atas Reorder Point.",
           deadCount > 0
-            ? `Aktifkan kampanye diskon cuci gudang terukur untuk mencairkan modal tertahan ${fmtRp(deadCapitalRp)} pada ${deadCount} SKU dead-stock.`
+            ? `Evaluasi promo cuci gudang dalam plafon ${cashPolicy.maxAutoDiscountPercent}% (tetap di atas HPP) untuk mencairkan modal tertahan ${fmtRp(deadCapitalRp)} pada ${deadCount} SKU dead-stock.`
             : "Tidak ada modal yang tertahan pada barang dead-stock.",
         ],
       };
@@ -789,8 +967,11 @@ export function executeAgentTool(
       const pendingCount = db.pendingApprovals.filter(
         (a) => a.status === "PENDING"
       ).length;
-      const deliveredEmails = db.emailDispatches.filter(
-        (e) => e.delivered
+      const acceptedEmails = db.emailDispatches.filter(
+        (e) => e.dispatchStatus === "ACCEPTED"
+      ).length;
+      const simulatedEmails = db.emailDispatches.filter(
+        (e) => e.dispatchStatus === "SIMULATED"
       ).length;
 
       report = {
@@ -798,12 +979,12 @@ export function executeAgentTool(
         createdAt: nowIso,
         reportType,
         title: customTitle || "Laporan Pemesanan Stok (Purchase Order) & Pemasok",
-        subtitle: `Riwayat pengadaan B2B, status pengiriman Email Resend, dan otorisasi HITL ${db.store.storeName}.`,
+        subtitle: `Riwayat pengadaan B2B, status pengiriman Email Resend aktual, dan otorisasi HITL ${db.store.storeName}.`,
         summaryMetrics: [
           {
             label: "Total PO Disetujui",
             value: `${pos.length} PO`,
-            note: "Terekam di sistem",
+            note: "Pembelian & penerimaan disimulasikan",
           },
           {
             label: "Total Nilai Belanja PO",
@@ -816,9 +997,9 @@ export function executeAgentTool(
             note: "Menunggu otorisasi",
           },
           {
-            label: "Email Resend Terkirim",
-            value: `${deliveredEmails} / ${db.emailDispatches.length}`,
-            note: "PO, Alert & Promo",
+            label: "Log Surel Resend",
+            value: `${acceptedEmails} Diterima / ${simulatedEmails} Simulasi`,
+            note: `Dari ${db.emailDispatches.length} catatan`,
           },
         ],
         columns: [
@@ -828,7 +1009,7 @@ export function executeAgentTool(
           "Rincian Item",
           "Total Nilai",
           "Status PO",
-          "Email Resend",
+          "Status Email",
         ],
         rows:
           pos.length > 0
@@ -836,12 +1017,10 @@ export function executeAgentTool(
                 po.poNumber,
                 new Date(po.approvedAt).toLocaleDateString("id-ID"),
                 `${po.supplierName} (${po.supplierCity})`,
-                po.items
-                  .map((i) => `${i.sku} (${i.quantity}x)`)
-                  .join(", "),
+                po.items.map((i) => `${i.sku} (${i.quantity}x)`).join(", "),
                 fmtRp(po.totalAmountRp),
                 po.status,
-                po.emailDelivered ? `Terkirim (${po.emailMode})` : "Belum",
+                `${po.dispatchStatus ?? "SIMULATED"} (${po.emailMode})`,
               ])
             : [
                 [
@@ -855,7 +1034,8 @@ export function executeAgentTool(
                 ],
               ],
         recommendations: [
-          `Saldo kas aktif saat ini ${fmtRp(db.store.cashBalanceRp)} dengan cadangan kas aman ${fmtRp(db.guardrails.minSafeCashReserveRp)} (anggaran belanja bebas: ${fmtRp(Math.max(0, db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp))}).`,
+          `Saldo kas aktif ${fmtRp(cashPolicy.cashBalanceRp)} dengan cadangan aman ${fmtRp(cashPolicy.minSafeCashReserveRp)} (ruang belanja aman: ${fmtRp(cashPolicy.spendableRoomRp)}).`,
+          "Catatan mode demo: Pembelian dan penerimaan stok disimulasikan saat PO disetujui pemilik di Gerbang HITL.",
           pendingCount > 0
             ? `Terdapat ${pendingCount} draf aksi yang menunggu verifikasi pemilik di Gerbang Persetujuan (HITL).`
             : "Tidak ada antrean draf PO yang tertunda saat ini.",
@@ -891,12 +1071,14 @@ export function executeAgentTool(
         summaryMetrics: [
           {
             label: "Saldo Kas Aktif",
-            value: fmtRp(db.store.cashBalanceRp),
-            note: `Min aman ${fmtRp(db.guardrails.minSafeCashReserveRp)}`,
+            value: fmtRp(cashPolicy.cashBalanceRp),
+            note: cashPolicy.reserveBreached
+              ? `Di bawah cadangan (defisit ${fmtRp(cashPolicy.reserveDeficitRp)})`
+              : `Ruang aman ${fmtRp(cashPolicy.spendableRoomRp)}`,
           },
           {
-            label: "Pesanan & Pembeli",
-            value: `${orders.length} Order / ${uniqueBuyers} Pembeli`,
+            label: "Pesanan & Kode Pembeli",
+            value: `${orders.length} Order / ${uniqueBuyers} Kode`,
             note: `Omzet ${fmtRp(totalOrderRev)}`,
           },
           {
@@ -910,13 +1092,26 @@ export function executeAgentTool(
             note: `Total ${fmtRp(totalPoVal)}`,
           },
         ],
-        columns: ["Area Operasional", "Indikator Utama", "Nilai Saat Ini", "Keterangan"],
+        columns: [
+          "Area Operasional",
+          "Indikator Utama",
+          "Nilai Saat Ini",
+          "Keterangan",
+        ],
         rows: [
           [
             "Keuangan & Kas",
             "Saldo Kas Aktif",
-            fmtRp(db.store.cashBalanceRp),
-            `Anggaran bebas di atas cadangan: ${fmtRp(Math.max(0, db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp))}`,
+            fmtRp(cashPolicy.cashBalanceRp),
+            cashPolicy.reserveBreached
+              ? `PERINGATAN: di bawah cadangan minimum ${fmtRp(cashPolicy.minSafeCashReserveRp)}`
+              : `Ruang belanja aman di atas cadangan: ${fmtRp(cashPolicy.spendableRoomRp)}`,
+          ],
+          [
+            "Kewajiban Terpisah",
+            "Utang Usaha (Pending Payables)",
+            fmtRp(cashPolicy.pendingPayablesRp),
+            cashPolicy.pendingPayablesNote,
           ],
           [
             "Arus Kas Buku Kas",
@@ -926,44 +1121,48 @@ export function executeAgentTool(
           ],
           [
             "Penjualan & Order",
-            "Total Order & Pembeli Unik",
-            `${orders.length} Order (${uniqueBuyers} Pembeli)`,
+            "Total Order & Kode Pembeli",
+            `${orders.length} Order (${uniqueBuyers} Kode Sintetis)`,
             `Total omzet order tercatat ${fmtRp(totalOrderRev)}`,
           ],
           [
             "Gudang & Inventori",
             "SKU Perlu Restock",
             `${urgentCount} SKU`,
-            `${db.products.filter((p) => p.status === "CRITICAL_LOW").length} berstatus KRITIS (<2 hari habis)`,
+            `${db.products.filter((p) => p.status === "CRITICAL_LOW").length} berstatus KRITIS`,
           ],
           [
             "Gudang & Inventori",
             "Barang Dead-Stock",
             `${deadCount} SKU`,
-            `Modal tertahan ${fmtRp(db.products.filter((p) => p.status === "DEAD_STOCK").reduce((s, p) => s + p.currentStock * p.costPriceRp, 0))}`,
+            `Modal tertahan ${fmtRp(
+              db.products
+                .filter((p) => p.status === "DEAD_STOCK")
+                .reduce((s, p) => s + p.currentStock * p.costPriceRp, 0)
+            )}`,
           ],
           [
             "Pengadaan B2B",
             "Purchase Order & Email",
-            `${db.purchaseOrders.length} PO / ${db.emailDispatches.length} Email`,
+            `${db.purchaseOrders.length} PO / ${db.emailDispatches.length} Log Email`,
             `${db.pendingApprovals.filter((a) => a.status === "PENDING").length} antrean persetujuan HITL aktif`,
           ],
         ],
         recommendations: [
-          `Fokus utama: amankan ${urgentCount} SKU menipis/kritis dengan tetap mempertahankan saldo kas di atas ${fmtRp(db.guardrails.minSafeCashReserveRp)}.`,
-          `Cairkan ${deadCount} SKU dead-stock menggunakan promo cuci gudang agar modal kembali mengalir ke SKU terlaris.`,
+          `Ruang belanja aman saat ini ${fmtRp(cashPolicy.spendableRoomRp)} dengan cadangan kas minimum ${fmtRp(cashPolicy.minSafeCashReserveRp)}.`,
+          `Cairkan ${deadCount} SKU dead-stock dalam plafon diskon ${cashPolicy.maxAutoDiscountPercent}% agar tetap di atas HPP.`,
           "Gunakan laporan per kategori (Laporan Penjualan, Laporan Stok, atau Laporan PO) untuk rincian baris penuh.",
         ],
       };
     }
 
-    recordGeneratedReport(report);
-    appendAuditLog({
+    recordGeneratedReportToDraft(db, report);
+    appendAuditLogToDraft(db, {
       actor: "AI_AGENT",
       actorLabel: "KasStok Document Generator",
       eventType: "BUSINESS_REPORT_GENERATED",
       summary: `Menyusun dokumen resmi: ${report.title} (${report.rows.length} baris)`,
-      details: `ID Laporan: ${report.id} | Jenis: ${report.reportType} | Format siap unduh: PDF & CSV`,
+      details: `ID Laporan: ${report.id} | Jenis: ${report.reportType} | Format siap unduh: PDF, Excel (.xlsx), Word (.docx), & CSV`,
       badge: "SAFE",
     });
 
@@ -977,233 +1176,152 @@ export function executeAgentTool(
         rowCount: report.rows.length,
         summaryMetrics: report.summaryMetrics,
         instructionToAgent:
-          "Dokumen laporan resmi siap unduh dalam format PDF, Microsoft Excel (.xlsx), Microsoft Word (.docx), dan CSV telah berhasil disusun dan langsung ditampilkan sebagai kartu dokumen di layar pengguna. Ringkas poin metrik utamanya secara singkat dan arahkan pengguna memilih tombol PDF, Excel (.xlsx), atau Word (.docx) pada kartu dokumen tersebut.",
+          "Dokumen laporan resmi siap unduh (PDF, Excel .xlsx, Word .docx, CSV) sudah ditampilkan pada kartu dokumen pengguna. Ringkas metrik utamanya secara singkat.",
       },
     };
   }
 
   if (toolName === "simulate_restock_plan") {
-    const safeDefault = Math.max(
-      1200000,
-      db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp
-    );
-    const maxBudgetRp = Math.min(
-      db.store.cashBalanceRp,
-      typeof args.max_budget_rp === "number" && args.max_budget_rp > 0
-        ? args.max_budget_rp
-        : safeDefault
-    );
+    const rawBudget = args.max_budget_rp;
+    const explicitBudget =
+      typeof rawBudget === "number" && Number.isFinite(rawBudget)
+        ? Math.max(0, Math.round(rawBudget))
+        : context?.explicitCeilingRp ?? null;
 
-    const urgentProducts = [...db.products]
-      .filter((p) => p.status === "CRITICAL_LOW" || p.status === "LOW")
-      .sort((a, b) => {
-        const daysA =
-          a.dailySalesVelocity > 0 ? a.currentStock / a.dailySalesVelocity : 99;
-        const daysB =
-          b.dailySalesVelocity > 0 ? b.currentStock / b.dailySalesVelocity : 99;
-        return daysA - daysB;
-      });
+    const productIds = Array.isArray(args.product_ids)
+      ? args.product_ids.map((v) => String(v).trim()).filter(Boolean)
+      : undefined;
 
-    let remainingBudgetRp = maxBudgetRp;
-    const allocations: Array<{
-      productId: string;
-      productName: string;
-      supplierId: string;
-      supplierName: string;
-      recommendedQty: number;
-      unitPriceRp: number;
-      subtotalRp: number;
-      projectedProfitRp: number;
-    }> = [];
-
-    for (const prod of urgentProducts) {
-      const candidates = db.suppliers
-        .flatMap((s) => {
-          const off = s.offers.find((o) => o.productId === prod.id);
-          return off ? [{ supplier: s, offer: off }] : [];
-        })
-        .sort(
-          (a, b) =>
-            a.offer.wholesalePriceRp +
-            a.supplier.leadTimeDays * 500 -
-            (b.offer.wholesalePriceRp + b.supplier.leadTimeDays * 500)
-        );
-
-      if (candidates.length === 0) continue;
-      const best = candidates[0];
-      const desiredGap = Math.max(
-        best.offer.moq,
-        Math.min(prod.optimalStock - prod.currentStock, best.offer.moq * 2)
-      );
-      const maxAffordableQty = Math.floor(
-        remainingBudgetRp / best.offer.wholesalePriceRp
-      );
-      if (maxAffordableQty < best.offer.moq) continue;
-
-      const qty = Math.min(desiredGap, maxAffordableQty);
-      const subtotalRp = qty * best.offer.wholesalePriceRp;
-      remainingBudgetRp -= subtotalRp;
-
-      allocations.push({
-        productId: prod.id,
-        productName: prod.name,
-        supplierId: best.supplier.id,
-        supplierName: best.supplier.name,
-        recommendedQty: qty,
-        unitPriceRp: best.offer.wholesalePriceRp,
-        subtotalRp,
-        projectedProfitRp:
-          qty * (prod.sellingPriceRp - best.offer.wholesalePriceRp),
-      });
-    }
-
-    const groupedBySupplier = Object.values(
-      allocations.reduce<
-        Record<
-          string,
-          {
-            supplierId: string;
-            supplierName: string;
-            totalSupplierRp: number;
-            items: typeof allocations;
-          }
-        >
-      >((acc, item) => {
-        if (!acc[item.supplierId]) {
-          acc[item.supplierId] = {
-            supplierId: item.supplierId,
-            supplierName: item.supplierName,
-            totalSupplierRp: 0,
-            items: [],
-          };
-        }
-        acc[item.supplierId].items.push(item);
-        acc[item.supplierId].totalSupplierRp += item.subtotalRp;
-        return acc;
-      }, {})
-    );
+    const sim = simulateRestockPlanPure({
+      db,
+      maxBudgetRp: explicitBudget,
+      productIds,
+      planAlreadyCommittedRp: context?.planAlreadyCommittedRp ?? 0,
+    });
 
     return {
+      simulationResult: sim,
       result: {
-        maxBudgetRp,
-        allocatedRp: maxBudgetRp - remainingBudgetRp,
-        remainingBudgetRp,
-        cashAfterRestockRp:
-          db.store.cashBalanceRp - (maxBudgetRp - remainingBudgetRp),
-        groupedBySupplier,
+        feasible: sim.feasible,
+        selectionStrategy: sim.selectionStrategy,
+        supplierSelectionRule: sim.supplierSelectionRule,
+        maxBudgetRp: sim.maxBudgetRp,
+        spendableRoomRp: sim.cashPolicy.spendableRoomRp,
+        allocatedRp: sim.allocatedRp,
+        remainingBudgetRp: sim.remainingBudgetRp,
+        cashAfterRestockRp: sim.cashAfterRestockRp,
+        shortfallRp: sim.shortfallRp,
+        safeActionHint: sim.safeActionHint,
+        daysOfCover: sim.daysOfCover,
+        leadTimeDays: sim.leadTimeDays,
+        projectedGapDays: sim.projectedGapDays,
+        alternatives: sim.alternatives,
+        excludedReasons: sim.excludedReasons,
+        allocations: sim.allocations,
+        groupedBySupplier: sim.groupedBySupplier,
       },
     };
   }
 
   if (toolName === "create_and_send_po") {
-    const supplierId = String(args.supplier_id || "");
-    const supplier =
-      db.suppliers.find((s) => s.id === supplierId) ?? db.suppliers[0];
+    const supplierId = String(args.supplier_id || "").trim();
     const rawItems = Array.isArray(args.items)
       ? (args.items as Array<{ product_id?: string; quantity?: number }>)
       : [];
     const reasoning = String(
       args.reasoning ||
-        "Pengadaan ulang stok kritis berdasarkan laju penjualan harian dan batas kas aman."
-    );
+        "Pengadaan ulang stok kritis berdasarkan laju penjualan harian dan batas ruang kas aman."
+    ).slice(0, 800);
     const notes = String(
-      args.notes || "Mohon diproses segera dan konfirmasi resi kargo melalui balasan email ini."
-    );
+      args.notes ||
+        "Mohon diproses segera dan konfirmasi estimasi pengiriman melalui balasan surel ini."
+    ).slice(0, 400);
 
-    const poItems: PurchaseOrderItem[] = [];
-    let projectedRevenueRp = 0;
+    const parsedItems = rawItems.map((entry) => ({
+      productId: String(entry.product_id || "").trim(),
+      quantity: Number(entry.quantity),
+    }));
 
-    for (const entry of rawItems) {
-      const pid = String(entry.product_id || "");
-      const product = db.products.find((p) => p.id === pid);
-      if (!product) continue;
-      const offer = supplier.offers.find((o) => o.productId === pid);
-      const unitPriceRp = offer ? offer.wholesalePriceRp : product.costPriceRp;
-      const minMoq = offer ? offer.moq : 5;
-      const quantity = Math.max(
-        minMoq,
-        Math.round(Number(entry.quantity || minMoq))
-      );
-      const subtotalRp = quantity * unitPriceRp;
+    const evaluation = evaluatePoPolicy({
+      db,
+      supplierId,
+      items: parsedItems,
+      explicitCeilingRp: context?.explicitCeilingRp,
+      planAlreadyCommittedRp: context?.planAlreadyCommittedRp ?? 0,
+      enforcePlanCeiling: true,
+    });
 
-      poItems.push({
-        productId: product.id,
-        sku: product.sku,
-        productName: product.name,
-        quantity,
-        unitPriceRp,
-        subtotalRp,
-      });
-      projectedRevenueRp += quantity * product.sellingPriceRp;
-    }
-
-    if (poItems.length === 0) {
+    if (!evaluation.allowed || !evaluation.supplier) {
       return {
         result: {
-          status: "VALIDATION_ERROR",
-          message: "Tidak ada item produk valid untuk dibuatkan Purchase Order.",
+          status: "POLICY_REJECTED",
+          errors: evaluation.errors,
+          shortfallRp: evaluation.shortfallRp,
+          spendableRoomRp: evaluation.spendableRoomRp,
+          safeActionHint: evaluation.safeActionHint,
+          message:
+            evaluation.errors.join(" ") ||
+            "Draf PO ditolak oleh kebijakan kas dan validasi pemasok.",
         },
       };
     }
 
-    const totalSpendRp = poItems.reduce((sum, i) => sum + i.subtotalRp, 0);
-    const cashBeforeRp = db.store.cashBalanceRp;
-    const cashAfterRp = cashBeforeRp - totalSpendRp;
+    const supplier = evaluation.supplier;
+    const sim = context?.lastSimulation;
+    const firstAlloc = sim?.allocations.find((a) =>
+      evaluation.items.some((i) => i.productId === a.productId)
+    );
 
-    const guardrailsTriggered: string[] = [];
-    if (totalSpendRp > db.guardrails.maxAutoSpendRp) {
-      guardrailsTriggered.push(
-        `Nominal PO (Rp${totalSpendRp.toLocaleString("id-ID")}) melampaui batas belanja otomatis (Rp${db.guardrails.maxAutoSpendRp.toLocaleString("id-ID")})`
-      );
-    }
-    if (cashAfterRp < db.guardrails.minSafeCashReserveRp) {
-      guardrailsTriggered.push(
-        `Sisa kas pasca-transaksi (Rp${cashAfterRp.toLocaleString("id-ID")}) menyentuh di bawah Cadangan Kas Aman (Rp${db.guardrails.minSafeCashReserveRp.toLocaleString("id-ID")})`
-      );
-    }
-    const targetSupplierEmail = supplier.email;
+    const payload: PendingApproval["payload"] = {
+      kind: "CREATE_AND_SEND_PO",
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      supplierCity: supplier.city,
+      supplierEmail: supplier.email,
+      leadTimeDays: supplier.leadTimeDays,
+      items: evaluation.items,
+      notes,
+      targetBudgetRp:
+        context?.explicitCeilingRp !== undefined &&
+        context?.explicitCeilingRp !== null
+          ? context.explicitCeilingRp
+          : evaluation.effectiveCeilingRp,
+      productIds: evaluation.items.map((i) => i.productId),
+      supplierSelectionRule: sim?.supplierSelectionRule,
+      alternatives:
+        firstAlloc?.alternatives ?? sim?.alternatives ?? undefined,
+      daysOfCover: firstAlloc?.daysOfCover ?? sim?.daysOfCover ?? null,
+      projectedGapDays:
+        firstAlloc?.projectedGapDays ?? sim?.projectedGapDays ?? null,
+      remainingBudgetRp: sim?.remainingBudgetRp,
+    };
 
-    if (db.guardrails.requireApprovalForExternalWebhook) {
-      guardrailsTriggered.push(
-        `Pengiriman Purchase Order eksternal ke Email Resend pemasok (${targetSupplierEmail}) wajib otorisasi manusia`
-      );
-    }
-    if (guardrailsTriggered.length === 0) {
-      guardrailsTriggered.push(
-        "Checkpoint wajib otorisasi transaksi pengadaan stok UMKM"
-      );
-    }
-
-    const riskLevel =
-      cashAfterRp < db.guardrails.minSafeCashReserveRp
-        ? "CRITICAL"
-        : totalSpendRp > db.guardrails.maxAutoSpendRp
-          ? "HIGH"
-          : "MEDIUM";
-
-    const pending = addPendingApproval({
-      actionType: "CREATE_AND_SEND_PO",
-      riskLevel,
-      title: `Purchase Order ke ${supplier.name} (${poItems.length} SKU - Rp${totalSpendRp.toLocaleString("id-ID")})`,
-      agentReasoning: reasoning,
-      guardrailsTriggered,
-      financialImpact: {
-        totalSpendRp,
-        cashBeforeRp,
-        cashAfterRp,
-        projectedRevenueRp,
+    const pending = addPendingApprovalToDraft(
+      db,
+      {
+        actionType: "CREATE_AND_SEND_PO",
+        riskLevel: evaluation.riskLevel,
+        title: `Purchase Order ke ${supplier.name} (${evaluation.items.length} SKU - Rp${evaluation.totalSpendRp.toLocaleString("id-ID")})`,
+        agentReasoning: reasoning,
+        guardrailsTriggered: evaluation.guardrailsTriggered,
+        financialImpact: {
+          totalSpendRp: evaluation.totalSpendRp,
+          cashBeforeRp: evaluation.cashBeforeRp,
+          cashAfterRp: evaluation.cashAfterRp,
+          projectedRevenueRp: evaluation.projectedRevenueRp,
+        },
+        payload,
+        planId: context?.planId,
+        sourceRunId: context?.sourceRunId,
+        revisionReason: context?.revisionReason,
+        revisionChanges: context?.revisionChanges,
+        basisFingerprint: computeApprovalBasisFingerprint(db, payload),
       },
-      payload: {
-        kind: "CREATE_AND_SEND_PO",
-        supplierId: supplier.id,
-        supplierName: supplier.name,
-        supplierCity: supplier.city,
-        supplierEmail: supplier.email,
-        leadTimeDays: supplier.leadTimeDays,
-        items: poItems,
-        notes,
-      },
-    });
+      {
+        supersedeApprovalId: context?.supersedeApprovalId,
+        revisionReason: context?.revisionReason,
+      }
+    );
 
     return {
       triggeredApproval: pending,
@@ -1212,12 +1330,14 @@ export function executeAgentTool(
         approvalId: pending.id,
         riskLevel: pending.riskLevel,
         supplierName: supplier.name,
-        supplierEmail: pending.payload.kind === "CREATE_AND_SEND_PO" ? pending.payload.supplierEmail : supplier.email,
-        totalSpendRp,
-        cashAfterRp,
-        guardrailsTriggered,
+        supplierEmail: supplier.email,
+        totalSpendRp: evaluation.totalSpendRp,
+        cashAfterRp: evaluation.cashAfterRp,
+        guardrailsTriggered: evaluation.guardrailsTriggered,
+        stockReceiptNote:
+          "Pembelian dan penerimaan disimulasikan saat disetujui.",
         instructionToAgent:
-          "Aksi pengadaan & pengiriman Email PO via Resend telah ditahan di Gerbang Persetujuan (HITL). Sampaikan rincian PO, dampak saldo kas, dan minta pemilik toko meninjau/menyetujui.",
+          "Draf PO telah ditahan di Gerbang Persetujuan (HITL). Sampaikan rincian pemasok, nominal, sisa kas, dan arahkan pemilik toko meninjau/menyetujui.",
       },
     };
   }
@@ -1242,6 +1362,27 @@ export function executeAgentTool(
       };
     }
 
+    const rawRecipient =
+      String(args.recipient_email || "").trim() ||
+      db.guardrails.alertRecipientEmail;
+    let recipientEmail: string;
+    try {
+      recipientEmail = assertSyntheticDemoEmail(
+        rawRecipient,
+        "Email peringatan"
+      );
+    } catch (err) {
+      return {
+        result: {
+          status: "VALIDATION_ERROR",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Alamat email peringatan tidak valid.",
+        },
+      };
+    }
+
     const alertItems: LowStockAlertItem[] = targetProducts.map((p) => {
       const sup = db.suppliers.find((s) =>
         s.offers.some((o) => o.productId === p.id)
@@ -1252,47 +1393,55 @@ export function executeAgentTool(
         productName: p.name,
         currentStock: p.currentStock,
         reorderPoint: p.reorderPoint,
-        estimatedDaysLeft:
-          p.dailySalesVelocity > 0
-            ? Number((p.currentStock / p.dailySalesVelocity).toFixed(1))
-            : 99,
-        recommendedSupplier: sup?.name || db.suppliers[0]?.name || "Pemasok Utama",
+        estimatedDaysLeft: computeDaysOfCover(p),
+        recommendedSupplier: sup?.name || "Belum ada penawaran pemasok",
       };
     });
 
-    const recipientEmail =
-      String(args.recipient_email || "").trim() ||
-      db.guardrails.alertRecipientEmail;
-    const subject =
+    const subject = (
       String(args.subject || "").trim() ||
-      `[Peringatan Stok Menipis] ${alertItems.length} SKU Perlu Segera Restock - ${db.store.storeName}`;
-    const bodyNote =
+      `[Peringatan Stok Menipis] ${alertItems.length} SKU Perlu Segera Restock - ${db.store.storeName}`
+    ).slice(0, 180);
+    const bodyNote = (
       String(args.body_note || "").trim() ||
-      `Agen KasStok mendeteksi ${alertItems.length} produk yang stoknya sudah turun di bawah batas minimum (Reorder Point). Harap segera jadwalkan restock agar tidak terjadi kehabisan stok.`;
+      `Agen KasStok mendeteksi ${alertItems.length} produk yang stoknya sudah turun di bawah batas minimum (Reorder Point). Harap segera jadwalkan restock sesuai ruang kas aman.`
+    ).slice(0, 600);
 
-    const pending = addPendingApproval({
-      actionType: "SEND_LOW_STOCK_EMAIL",
-      riskLevel: "MEDIUM",
-      title: `Kirim Email Peringatan Stok Menipis (${alertItems.length} SKU) via Resend`,
-      agentReasoning:
-        "Stok beberapa produk unggulan telah melewati ambang batas minimum. Mengirim ringkasan email peringatan ke pemilik/tim gudang agar tindakan restock tidak terlambat.",
-      guardrailsTriggered: [
-        `Pengiriman email eksternal melalui Resend Email API ke ${recipientEmail} memerlukan persetujuan manusia`,
-      ],
-      financialImpact: {
-        totalSpendRp: 0,
-        cashBeforeRp: db.store.cashBalanceRp,
-        cashAfterRp: db.store.cashBalanceRp,
-        projectedRevenueRp: 0,
+    const payload: PendingApproval["payload"] = {
+      kind: "SEND_LOW_STOCK_EMAIL",
+      recipientEmail,
+      subject,
+      bodyNote,
+      items: alertItems,
+    };
+
+    const pending = addPendingApprovalToDraft(
+      db,
+      {
+        actionType: "SEND_LOW_STOCK_EMAIL",
+        riskLevel: "MEDIUM",
+        title: `Kirim Email Peringatan Stok Menipis (${alertItems.length} SKU) via Resend`,
+        agentReasoning:
+          "Stok beberapa produk unggulan telah melewati ambang batas minimum (ROP). Mengirim ringkasan surel peringatan ke pemilik/tim gudang setelah otorisasi manusia.",
+        guardrailsTriggered: [
+          `Otorisasi HITL wajib sebelum pengiriman surel eksternal melalui Resend Email API (tampilan tujuan: ${recipientEmail}).`,
+        ],
+        financialImpact: {
+          totalSpendRp: 0,
+          cashBeforeRp: db.store.cashBalanceRp,
+          cashAfterRp: db.store.cashBalanceRp,
+          projectedRevenueRp: 0,
+        },
+        payload,
+        planId: context?.planId,
+        sourceRunId: context?.sourceRunId,
+        basisFingerprint: computeApprovalBasisFingerprint(db, payload),
       },
-      payload: {
-        kind: "SEND_LOW_STOCK_EMAIL",
-        recipientEmail,
-        subject,
-        bodyNote,
-        items: alertItems,
-      },
-    });
+      {
+        supersedeApprovalId: context?.supersedeApprovalId,
+        revisionReason: context?.revisionReason,
+      }
+    );
 
     return {
       triggeredApproval: pending,
@@ -1302,7 +1451,7 @@ export function executeAgentTool(
         recipientEmail,
         itemCount: alertItems.length,
         instructionToAgent:
-          "Draf Email Peringatan Stok Menipis via Resend telah ditahan di Gerbang Persetujuan. Arahkan pemilik toko untuk memeriksa alamat email tujuan dan menekan tombol Setujui & Kirim Email.",
+          "Draf Email Peringatan Stok Menipis via Resend telah ditahan di Gerbang Persetujuan. Arahkan pemilik toko untuk memeriksa alamat surel dan menekan Setujui & Kirim Email.",
       },
     };
   }
@@ -1310,106 +1459,74 @@ export function executeAgentTool(
   if (toolName === "apply_deadstock_discount") {
     const campaignName = String(
       args.campaign_name || "Promo Cuci Gudang Pencairan Modal UMKM"
-    );
+    ).slice(0, 140);
     const broadcastMessage = String(
       args.broadcast_message ||
         "Flash Sale Cuci Gudang Toko Berkah Nusantara! Diskon spesial stok terbatas hari ini."
-    );
+    ).slice(0, 500);
     const reasoning = String(
       args.reasoning ||
-        "Mencairkan modal kerja yang tertahan pada barang dead-stock (>45 hari tanpa penjualan) dengan tetap menjaga margin positif di atas HPP."
-    );
+        "Mencairkan modal kerja yang tertahan pada barang dead-stock dengan diskon dalam plafon keras demo dan harga promo di atas HPP."
+    ).slice(0, 800);
     const rawItems = Array.isArray(args.items)
       ? (args.items as Array<{ product_id?: string; discount_percent?: number }>)
       : [];
 
-    const plans: DiscountItemPlan[] = [];
-    let projectedCashRecoveryRp = 0;
+    const evaluation = evaluateDiscountPolicy({
+      db,
+      items: rawItems.map((i) => ({
+        productId: String(i.product_id || "").trim(),
+        discountPercent: Number(i.discount_percent),
+      })),
+    });
 
-    for (const item of rawItems) {
-      const prod = db.products.find(
-        (p) => p.id === String(item.product_id || "")
-      );
-      if (!prod) continue;
-      const pct = Math.min(
-        60,
-        Math.max(5, Math.round(Number(item.discount_percent || 20)))
-      );
-      const discountedPriceRp = Math.round(
-        prod.sellingPriceRp * (1 - pct / 100)
-      );
-      const estimatedMarginPerUnitRp = discountedPriceRp - prod.costPriceRp;
-
-      plans.push({
-        productId: prod.id,
-        sku: prod.sku,
-        productName: prod.name,
-        currentStock: prod.currentStock,
-        costPriceRp: prod.costPriceRp,
-        originalPriceRp: prod.sellingPriceRp,
-        proposedDiscountPercent: pct,
-        discountedPriceRp,
-        estimatedMarginPerUnitRp,
-      });
-      projectedCashRecoveryRp += discountedPriceRp * prod.currentStock;
-    }
-
-    if (plans.length === 0) {
+    if (!evaluation.allowed) {
       return {
         result: {
-          status: "VALIDATION_ERROR",
-          message: "Tidak ada produk valid untuk kampanye diskon.",
+          status: "POLICY_REJECTED",
+          errors: evaluation.errors,
+          maxAutoDiscountPercent: db.guardrails.maxAutoDiscountPercent,
+          message:
+            evaluation.errors.join(" ") ||
+            "Draf diskon ditolak karena melanggar plafon demo atau batas HPP.",
         },
       };
     }
 
-    const maxProposedPct = Math.max(
-      ...plans.map((p) => p.proposedDiscountPercent)
+    const payload: PendingApproval["payload"] = {
+      kind: "APPLY_DEADSTOCK_DISCOUNT",
+      campaignName,
+      recipientEmail: db.guardrails.alertRecipientEmail,
+      broadcastMessage,
+      items: evaluation.items,
+    };
+
+    const pending = addPendingApprovalToDraft(
+      db,
+      {
+        actionType: "APPLY_DEADSTOCK_DISCOUNT",
+        riskLevel: evaluation.riskLevel,
+        title: `${campaignName} (${evaluation.items.length} SKU - Maks Diskon ${evaluation.maxProposedPct}%)`,
+        agentReasoning: reasoning,
+        guardrailsTriggered: evaluation.guardrailsTriggered,
+        financialImpact: {
+          totalSpendRp: 0,
+          cashBeforeRp: db.store.cashBalanceRp,
+          cashAfterRp: db.store.cashBalanceRp,
+          projectedRevenueRp: evaluation.projectedCashRecoveryRp,
+        },
+        payload,
+        planId: context?.planId,
+        sourceRunId: context?.sourceRunId,
+        revisionReason: context?.revisionReason,
+        revisionChanges: context?.revisionChanges,
+        basisFingerprint: computeApprovalBasisFingerprint(db, payload),
+      },
+      {
+        supersedeApprovalId: context?.supersedeApprovalId,
+        revisionReason: context?.revisionReason,
+      }
     );
-    const hasNegativeMargin = plans.some((p) => p.estimatedMarginPerUnitRp < 0);
-    const guardrailsTriggered: string[] = [];
-
-    if (maxProposedPct > db.guardrails.maxAutoDiscountPercent) {
-      guardrailsTriggered.push(
-        `Diskon tertinggi (${maxProposedPct}%) melebihi batas diskon otomatis (${db.guardrails.maxAutoDiscountPercent}%)`
-      );
-    }
-    if (hasNegativeMargin) {
-      guardrailsTriggered.push(
-        "Terdapat SKU dengan harga jual diskon di bawah Harga Pokok Pembelian (potensi jual rugi)"
-      );
-    }
-    if (db.guardrails.requireApprovalForExternalWebhook) {
-      guardrailsTriggered.push(
-        "Perubahan harga katalog & pengiriman siaran promo melalui Email Resend wajib otorisasi pemilik"
-      );
-    }
-    if (guardrailsTriggered.length === 0) {
-      guardrailsTriggered.push(
-        "Perubahan harga jual katalog wajib verifikasi manusia"
-      );
-    }
-
-    const pending = addPendingApproval({
-      actionType: "APPLY_DEADSTOCK_DISCOUNT",
-      riskLevel: hasNegativeMargin ? "CRITICAL" : "HIGH",
-      title: `${campaignName} (${plans.length} SKU - Maks Diskon ${maxProposedPct}%)`,
-      agentReasoning: reasoning,
-      guardrailsTriggered,
-      financialImpact: {
-        totalSpendRp: 0,
-        cashBeforeRp: db.store.cashBalanceRp,
-        cashAfterRp: db.store.cashBalanceRp,
-        projectedRevenueRp: projectedCashRecoveryRp,
-      },
-      payload: {
-        kind: "APPLY_DEADSTOCK_DISCOUNT",
-        campaignName,
-        recipientEmail: db.guardrails.alertRecipientEmail,
-        broadcastMessage,
-        items: plans,
-      },
-    });
 
     return {
       triggeredApproval: pending,
@@ -1417,11 +1534,11 @@ export function executeAgentTool(
         status: "PAUSED_AT_HUMAN_IN_THE_LOOP_GATE",
         approvalId: pending.id,
         campaignName,
-        maxProposedPct,
-        projectedCashRecoveryRp,
-        guardrailsTriggered,
+        maxProposedPct: evaluation.maxProposedPct,
+        projectedCashRecoveryRp: evaluation.projectedCashRecoveryRp,
+        guardrailsTriggered: evaluation.guardrailsTriggered,
         instructionToAgent:
-          "Perubahan diskon katalog & email siaran promo ditahan di gerbang Human-in-the-Loop. Jelaskan estimasi pencairan modal kerja dan minta persetujuan pemilik toko.",
+          "Perubahan diskon katalog & surel promo ditahan di gerbang Human-in-the-Loop. Jelaskan estimasi pencairan modal kerja dan minta persetujuan pemilik toko.",
       },
     };
   }
@@ -1434,9 +1551,16 @@ export function executeAgentTool(
   };
 }
 
+// ============================================================================
+// P0-A Two-Phase Transactional HITL Approval & Email Dispatch / Retry
+// ============================================================================
+
 export interface ResolveApprovalInput {
   approvalId: string;
   decision: "APPROVE" | "REJECT";
+  requestId?: string;
+  expectedVersion?: number;
+  draftVersion?: number;
   resolutionNote?: string;
   editedRecipientEmail?: string;
   editedPoItems?: Array<{ productId: string; quantity: number }>;
@@ -1447,361 +1571,1108 @@ export interface ResolveApprovalInput {
   editedAlertBody?: string;
 }
 
-export async function resolvePendingApproval(
+export interface RetryEmailInput {
+  approvalId: string;
+  confirmed: boolean;
+  expectedVersion?: number;
+  acknowledgeUnknownOutside24h?: boolean;
+}
+
+interface Phase1CommitResult {
+  alreadyProcessed: boolean;
+  approval: PendingApproval;
+  createdPo?: PurchaseOrder;
+  emailDispatch?: EmailDispatchRecord;
+  emailJob?: SendResendEmailParams;
+}
+
+function buildDecisionFingerprint(
+  approval: PendingApproval,
+  input: ResolveApprovalInput
+): string {
+  if (input.decision === "REJECT") {
+    return sha256Short({
+      approvalId: approval.id,
+      decision: "REJECT",
+    });
+  }
+  if (approval.payload.kind === "CREATE_AND_SEND_PO") {
+    const items = approval.payload.items.map((orig) => {
+      const ov = input.editedPoItems?.find(
+        (e) => e.productId === orig.productId
+      );
+      return {
+        productId: orig.productId,
+        quantity: ov !== undefined ? ov.quantity : orig.quantity,
+      };
+    });
+    const email = (
+      input.editedRecipientEmail?.trim() || approval.payload.supplierEmail
+    ).toLowerCase();
+    const notes =
+      input.editedPoNotes !== undefined
+        ? input.editedPoNotes.trim()
+        : approval.payload.notes;
+    return sha256Short({
+      approvalId: approval.id,
+      decision: "APPROVE",
+      email,
+      notes,
+      items,
+    });
+  }
+  if (approval.payload.kind === "APPLY_DEADSTOCK_DISCOUNT") {
+    const items = approval.payload.items.map((orig) => {
+      const ov = input.editedDiscounts?.find(
+        (e) => e.productId === orig.productId
+      );
+      return {
+        productId: orig.productId,
+        discountPercent:
+          ov !== undefined ? ov.discountPercent : orig.proposedDiscountPercent,
+      };
+    });
+    const email = (
+      input.editedRecipientEmail?.trim() || approval.payload.recipientEmail
+    ).toLowerCase();
+    const broadcastMessage =
+      input.editedBroadcastMessage !== undefined
+        ? input.editedBroadcastMessage.trim()
+        : approval.payload.broadcastMessage;
+    return sha256Short({
+      approvalId: approval.id,
+      decision: "APPROVE",
+      email,
+      broadcastMessage,
+      items,
+    });
+  }
+  const email = (
+    input.editedRecipientEmail?.trim() || approval.payload.recipientEmail
+  ).toLowerCase();
+  const subject =
+    input.editedAlertSubject !== undefined
+      ? input.editedAlertSubject.trim()
+      : approval.payload.subject;
+  const body =
+    input.editedAlertBody !== undefined
+      ? input.editedAlertBody.trim()
+      : approval.payload.bodyNote;
+  return sha256Short({
+    approvalId: approval.id,
+    decision: "APPROVE",
+    email,
+    subject,
+    body,
+  });
+}
+
+function buildEmailJobForApprovedRecord(
+  db: KasStokDatabase,
+  approval: PendingApproval,
+  createdPo: PurchaseOrder | undefined,
+  dispatchId: string,
+  idempotencyKey: string
+): SendResendEmailParams {
+  if (approval.payload.kind === "CREATE_AND_SEND_PO" && createdPo) {
+    return {
+      to: createdPo.supplierEmail,
+      subject: `[Purchase Order ${createdPo.poNumber}] Pesanan Restock dari ${db.store.storeName}`,
+      html: buildPurchaseOrderEmailHtml({
+        poNumber: createdPo.poNumber,
+        storeName: db.store.storeName,
+        ownerName: db.store.ownerName,
+        supplierName: createdPo.supplierName,
+        totalAmountRp: createdPo.totalAmountRp,
+        notes: createdPo.notes || "-",
+        items: createdPo.items,
+      }),
+      textPreview: createdPo.emailMessageText,
+      category: "PURCHASE_ORDER",
+      dispatchId,
+      idempotencyKey,
+      approvalId: approval.id,
+      poId: createdPo.id,
+    };
+  }
+
+  if (approval.payload.kind === "SEND_LOW_STOCK_EMAIL") {
+    const p = approval.payload;
+    const textPreview = [
+      p.subject,
+      p.bodyNote,
+      "----------------------------------------",
+      ...p.items.map(
+        (i) =>
+          `- ${i.productName} (${i.sku}): Sisa ${i.currentStock} / min ${i.reorderPoint} (Cakupan ${i.estimatedDaysLeft !== null ? `~${i.estimatedDaysLeft} hr` : "tidak tersedia"}) - Pemasok: ${i.recommendedSupplier}`
+      ),
+    ].join("\n");
+    return {
+      to: p.recipientEmail,
+      subject: p.subject,
+      html: buildLowStockAlertEmailHtml({
+        storeName: db.store.storeName,
+        subject: p.subject,
+        bodyNote: p.bodyNote,
+        items: p.items,
+      }),
+      textPreview,
+      category: "LOW_STOCK_ALERT",
+      dispatchId,
+      idempotencyKey,
+      approvalId: approval.id,
+    };
+  }
+
+  if (approval.payload.kind === "APPLY_DEADSTOCK_DISCOUNT") {
+    const p = approval.payload;
+    const promoText = [
+      `KAMPANYE PROMO AKTIF - ${p.campaignName}`,
+      p.broadcastMessage,
+      "----------------------------------------",
+      ...p.items.map(
+        (item) =>
+          `- ${item.productName}: Diskon ${item.proposedDiscountPercent}% (Rp${item.originalPriceRp.toLocaleString("id-ID")} -> Rp${item.discountedPriceRp.toLocaleString("id-ID")})`
+      ),
+      "----------------------------------------",
+      `Disetujui oleh: ${db.store.ownerName}`,
+    ].join("\n");
+
+    return {
+      to: p.recipientEmail,
+      subject: `[Promo Aktif] ${p.campaignName} - ${db.store.storeName}`,
+      html: buildPromoCampaignEmailHtml({
+        storeName: db.store.storeName,
+        campaignName: p.campaignName,
+        broadcastMessage: p.broadcastMessage,
+        items: p.items,
+      }),
+      textPreview: promoText,
+      category: "PROMO_CAMPAIGN",
+      dispatchId,
+      idempotencyKey,
+      approvalId: approval.id,
+    };
+  }
+
+  throw new ValidationError("Payload persetujuan tidak dikenali untuk pengiriman surel.");
+}
+
+async function executePhase2DispatchAndPersist(
+  sessionId: string,
+  approvalId: string,
+  poId: string | undefined,
+  emailJob: SendResendEmailParams
+): Promise<{
+  dispatch: EmailDispatchRecord;
+  snapshot: SessionSnapshot;
+  approval: PendingApproval;
+  createdPo?: PurchaseOrder;
+}> {
+  const dispatch = await sendResendEmail(emailJob);
+
+  const { result, snapshot } = await commitSessionMutation({
+    sessionId,
+    retryOnConflict: 4,
+    mutate(draft) {
+      recordEmailDispatchToDraft(draft, dispatch);
+
+      const apr = draft.pendingApprovals.find((a) => a.id === approvalId);
+      if (apr) {
+        apr.dispatchStatus = dispatch.dispatchStatus;
+        apr.dispatchId = dispatch.dispatchId;
+        apr.idempotencyKey = dispatch.idempotencyKey;
+      }
+
+      let updatedPo: PurchaseOrder | undefined;
+      if (poId) {
+        const po = draft.purchaseOrders.find((p) => p.id === poId);
+        if (po) {
+          po.dispatchStatus = dispatch.dispatchStatus;
+          po.dispatchId = dispatch.dispatchId;
+          po.emailMode = dispatch.mode;
+          po.emailDelivered = dispatch.delivered;
+          po.status = mapDispatchStatusToPoStatus(
+            dispatch.dispatchStatus ?? "FAILED"
+          );
+          updatedPo = structuredClone(po);
+        }
+      }
+
+      const statusText =
+        dispatch.dispatchStatus === "ACCEPTED"
+          ? `Diterima Resend (ID: ${dispatch.resendMessageId || "-"})`
+          : dispatch.dispatchStatus === "SIMULATED"
+            ? "Simulasi Lokal (tidak dikirim ke surel eksternal)"
+            : dispatch.dispatchStatus === "UNKNOWN"
+              ? `Status tidak pasti: ${dispatch.errorDetail || "timeout/jaringan"}`
+              : `Gagal dikirim: ${dispatch.errorDetail || "ditolak penyedia"}`;
+
+      appendAuditLogToDraft(draft, {
+        actor: "SYSTEM_GUARDRAIL",
+        actorLabel: "Email Dispatch Tracker",
+        eventType: `EMAIL_DISPATCH_${dispatch.dispatchStatus ?? "FAILED"}`,
+        summary: `Hasil pengiriman surel (${dispatch.category}) ke ${dispatch.to}: ${dispatch.dispatchStatus}`,
+        details: statusText,
+        badge:
+          dispatch.dispatchStatus === "ACCEPTED" ||
+          dispatch.dispatchStatus === "SIMULATED"
+            ? "SAFE"
+            : "REJECTED",
+      });
+
+      return {
+        approval: apr ? structuredClone(apr) : undefined,
+        createdPo: updatedPo,
+      };
+    },
+  });
+
+  if (!result.approval) {
+    throw new StoreConflictError(
+      "APPROVAL_NOT_FOUND_AFTER_DISPATCH",
+      "Sesi berubah saat mencatat hasil surel. Muat ulang data terbaru.",
+      snapshot.version
+    );
+  }
+
+  return {
+    dispatch,
+    snapshot,
+    approval: result.approval,
+    createdPo: result.createdPo,
+  };
+}
+
+/**
+ * Two-phase transactional HITL approval:
+ * Phase 1 commits decision + single PO + single debit + stock + PENDING dispatch atomically via CAS.
+ * Only the single winner of Phase 1 performs Phase 2 Resend email dispatch outside the lock.
+ */
+export async function resolvePendingApprovalInSession(
+  sessionId: string,
   input: ResolveApprovalInput
 ): Promise<{
   approval: PendingApproval;
   createdPo?: PurchaseOrder;
   emailDispatch?: EmailDispatchRecord;
+  alreadyProcessed?: boolean;
+  snapshot: SessionSnapshot;
 }> {
-  await loadDatabase();
-  const db = getDatabase();
-  const approval = db.pendingApprovals.find((a) => a.id === input.approvalId);
-  if (!approval) {
-    throw new Error("Data persetujuan tidak ditemukan.");
-  }
-  if (approval.status !== "PENDING") {
-    throw new Error("Aksi ini sudah diproses sebelumnya.");
+  if (input.decision !== "APPROVE" && input.decision !== "REJECT") {
+    throw new ValidationError("Keputusan wajib berupa APPROVE atau REJECT.");
   }
 
-  const now = new Date().toISOString();
+  let phase1: {
+    result: Phase1CommitResult;
+    snapshot: SessionSnapshot;
+    wrote: boolean;
+  };
 
-  if (input.decision === "REJECT") {
-    approval.status = "REJECTED";
-    approval.resolvedAt = now;
-    approval.resolvedBy = db.store.ownerName;
-    approval.resolutionNote =
-      input.resolutionNote?.trim() ||
-      "Ditolak oleh pemilik toko pada gerbang HITL.";
-    saveDatabase(db);
-
-    appendAuditLog({
-      actor: "HUMAN_OWNER",
-      actorLabel: db.store.ownerName,
-      eventType: "HITL_ACTION_REJECTED",
-      summary: `Menolak eksekusi: ${approval.title}`,
-      details: `Catatan manusia: ${approval.resolutionNote}`,
-      badge: "REJECTED",
-    });
-
-    await flushDatabaseToCloud();
-    return { approval };
-  }
-
-  // 1. APPROVE PURCHASE ORDER -> Resend Email + Update Cash & Stock
-  if (approval.payload.kind === "CREATE_AND_SEND_PO") {
-    let wasEdited = false;
-    const updatedItems: PurchaseOrderItem[] = approval.payload.items.map(
-      (orig) => {
-        const override = input.editedPoItems?.find(
-          (e) => e.productId === orig.productId
+  try {
+    phase1 = await commitSessionMutation<Phase1CommitResult>({
+      sessionId,
+      expectedVersion: input.expectedVersion,
+      mutate(draft, currentVersion) {
+        const approval = draft.pendingApprovals.find(
+          (a) => a.id === input.approvalId
         );
+        if (!approval) {
+          throw new ValidationError("Data persetujuan tidak ditemukan pada sesi ini.");
+        }
+
+        const fingerprint = buildDecisionFingerprint(approval, input);
+
+        // Idempotency check by approval identity (even across different requestIds)
+        if (approval.status !== "PENDING") {
+          if (
+            approval.decisionFingerprint &&
+            approval.decisionFingerprint === fingerprint
+          ) {
+            const existingPo = approval.resultingPoId
+              ? draft.purchaseOrders.find(
+                  (p) => p.id === approval.resultingPoId
+                )
+              : undefined;
+            const existingDispatch = approval.dispatchId
+              ? draft.emailDispatches.find(
+                  (e) => e.dispatchId === approval.dispatchId
+                )
+              : undefined;
+            return {
+              skipWrite: true,
+              result: {
+                alreadyProcessed: true,
+                approval: structuredClone(approval),
+                createdPo: existingPo ? structuredClone(existingPo) : undefined,
+                emailDispatch: existingDispatch
+                  ? structuredClone(existingDispatch)
+                  : undefined,
+              },
+            };
+          }
+          throw new StoreConflictError(
+            "APPROVAL_ALREADY_RESOLVED",
+            `Draf ${approval.id} sudah berstatus ${approval.status} dan tidak dapat diproses dengan keputusan berbeda. Muat ulang data terbaru.`,
+            currentVersion
+          );
+        }
+
         if (
-          override &&
-          override.quantity > 0 &&
-          override.quantity !== orig.quantity
+          input.draftVersion !== undefined &&
+          (approval.draftVersion ?? 1) !== input.draftVersion
         ) {
-          wasEdited = true;
-          const qty = Math.round(override.quantity);
+          throw new StoreConflictError(
+            "DRAFT_VERSION_CONFLICT",
+            "Versi draf persetujuan sudah usang. Muat ulang data terbaru.",
+            currentVersion
+          );
+        }
+
+        const now = new Date().toISOString();
+
+        // Explicit REJECT path: never changes cash, stock, prices, or sends email
+        if (input.decision === "REJECT") {
+          approval.status = "REJECTED";
+          approval.resolvedAt = now;
+          approval.resolvedBy = draft.store.ownerName;
+          approval.resolutionNote =
+            input.resolutionNote?.trim().slice(0, 400) ||
+            "Ditolak oleh pemilik toko pada gerbang HITL.";
+          approval.decisionFingerprint = fingerprint;
+          approval.lastRequestId = input.requestId;
+
+          appendAuditLogToDraft(draft, {
+            actor: "HUMAN_OWNER",
+            actorLabel: draft.store.ownerName,
+            eventType: "HITL_ACTION_REJECTED",
+            summary: `Menolak eksekusi: ${approval.title}`,
+            details: `Catatan manusia: ${approval.resolutionNote} | Tidak ada perubahan kas, stok, harga, atau surel.`,
+            badge: "REJECTED",
+          });
+
           return {
-            ...orig,
-            quantity: qty,
-            subtotalRp: qty * orig.unitPriceRp,
+            alreadyProcessed: false,
+            approval: structuredClone(approval),
           };
         }
-        return orig;
-      }
-    );
 
-    const finalNotes =
-      input.editedPoNotes !== undefined &&
-      input.editedPoNotes.trim() !== approval.payload.notes
-        ? ((wasEdited = true), input.editedPoNotes.trim())
-        : approval.payload.notes;
+        // Verify decision basis has not drifted before executing APPROVE
+        if (approval.basisFingerprint) {
+          const liveBasis = computeApprovalBasisFingerprint(
+            draft,
+            approval.payload
+          );
+          if (liveBasis !== approval.basisFingerprint) {
+            throw new StoreConflictError(
+              "DECISION_BASIS_CHANGED",
+              "Dasar keputusan draf (data produk, harga penawaran pemasok, atau kebijakan batas kendali) telah berubah sejak draf dibuat. Muat ulang dan buat rencana baru.",
+              currentVersion
+            );
+          }
+        }
 
-    const finalEmail =
-      input.editedRecipientEmail?.trim() &&
-      input.editedRecipientEmail.trim() !== approval.payload.supplierEmail
-        ? ((wasEdited = true), input.editedRecipientEmail.trim())
-        : approval.payload.supplierEmail;
+        // 1. APPROVE PURCHASE ORDER
+        if (approval.payload.kind === "CREATE_AND_SEND_PO") {
+          if (input.editedPoItems) {
+            const seenEditIds = new Set<string>();
+            for (const edit of input.editedPoItems) {
+              if (seenEditIds.has(edit.productId)) {
+                throw new ValidationError(
+                  `Item edit PO duplikat untuk produk ${edit.productId}.`
+                );
+              }
+              seenEditIds.add(edit.productId);
+              const inDraft = approval.payload.items.some(
+                (i) => i.productId === edit.productId
+              );
+              if (!inDraft) {
+                throw new ValidationError(
+                  `Produk ${edit.productId} tidak terdapat pada draf PO ini.`
+                );
+              }
+            }
+          }
 
-    const totalRp = updatedItems.reduce((acc, i) => acc + i.subtotalRp, 0);
-    const liveCashBeforeRp = db.store.cashBalanceRp;
+          let wasEdited = false;
+          const requestedItems = approval.payload.items.map((orig) => {
+            const override = input.editedPoItems?.find(
+              (e) => e.productId === orig.productId
+            );
+            const qty =
+              override !== undefined ? override.quantity : orig.quantity;
+            if (qty !== orig.quantity) {
+              wasEdited = true;
+            }
+            return { productId: orig.productId, quantity: qty };
+          });
 
-    if (totalRp > liveCashBeforeRp) {
-      throw new Error(
-        `Saldo kas aktif saat ini (Rp${liveCashBeforeRp.toLocaleString("id-ID")}) tidak mencukupi untuk total PO Rp${totalRp.toLocaleString("id-ID")}. Klik 'Ubah Angka' untuk mengurangi kuantitas pesanan.`
-      );
-    }
+          const finalNotes =
+            input.editedPoNotes !== undefined &&
+            input.editedPoNotes.trim() !== approval.payload.notes
+              ? ((wasEdited = true), input.editedPoNotes.trim().slice(0, 400))
+              : approval.payload.notes;
 
-    const lines = updatedItems
-      .map(
-        (i, idx) =>
-          `${idx + 1}. ${i.productName} (${i.sku}) - ${i.quantity} pcs x Rp${i.unitPriceRp.toLocaleString("id-ID")} = Rp${i.subtotalRp.toLocaleString("id-ID")}`
-      )
-      .join("\n");
+          const rawEmail =
+            input.editedRecipientEmail?.trim() ||
+            approval.payload.supplierEmail;
+          const finalEmail = assertSyntheticDemoEmail(
+            rawEmail,
+            "Email tujuan pemasok"
+          );
+          if (finalEmail !== approval.payload.supplierEmail.toLowerCase()) {
+            wasEdited = true;
+          }
 
-    const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const nextPoPreviewNumber = `PO-${datePart}-${String(
-      db.purchaseOrders.length + 1
-    ).padStart(3, "0")}`;
+          // Re-validate edited PO strictly on server prices, live MOQ, and live cash reserve
+          const evaluation = evaluatePoPolicy({
+            db: draft,
+            supplierId: approval.payload.supplierId,
+            items: requestedItems,
+            enforcePlanCeiling: false,
+          });
 
-    const messageText = [
-      `PURCHASE ORDER RESMI (${nextPoPreviewNumber}) - ${db.store.storeName}`,
-      `Kepada: ${approval.payload.supplierName} (${approval.payload.supplierCity})`,
-      `Email Pemasok: ${finalEmail}`,
-      `----------------------------------------`,
-      lines,
-      `----------------------------------------`,
-      `Total Nilai PO: Rp${totalRp.toLocaleString("id-ID")}`,
-      `Estimasi Lead Time: ${approval.payload.leadTimeDays} hari`,
-      `Catatan: ${finalNotes}`,
-      `Otorisasi HITL: ${db.store.ownerName} (${wasEdited ? "Diedit & Disetujui" : "Disetujui"})`,
-    ].join("\n");
+          if (!evaluation.allowed || !evaluation.supplier) {
+            throw new BusinessRuleError(
+              evaluation.errors.join(" "),
+              {
+                shortfallRp: evaluation.shortfallRp,
+                spendableRoomRp: evaluation.spendableRoomRp,
+                safeActionHint: evaluation.safeActionHint,
+              }
+            );
+          }
 
-    const emailDispatch = await sendResendEmail({
-      to: finalEmail,
-      subject: `[Purchase Order ${nextPoPreviewNumber}] Pesanan Restock dari ${db.store.storeName}`,
-      html: buildPurchaseOrderEmailHtml({
-        poNumber: nextPoPreviewNumber,
-        storeName: db.store.storeName,
-        ownerName: db.store.ownerName,
-        supplierName: approval.payload.supplierName,
-        totalAmountRp: totalRp,
-        notes: finalNotes,
-        items: updatedItems,
-      }),
-      textPreview: messageText,
-      category: "PURCHASE_ORDER",
-    });
+          const finalItems: PurchaseOrderItem[] = evaluation.items;
+          const totalRp = evaluation.totalSpendRp;
 
-    recordEmailDispatch(emailDispatch);
+          const poId = makeUniqueId("PO");
+          const poNumber = `PO-${jakartaDateSlug()}-${poId.slice(-4)}`;
+          const dispatchId = makeUniqueId("DSP");
+          const idempotencyKey = `kasstok-po-${poId}-${sha256Short({
+            poNumber,
+            finalEmail,
+            finalItems,
+            finalNotes,
+          })}`;
 
-    approval.payload.items = updatedItems;
-    approval.payload.notes = finalNotes;
-    approval.payload.supplierEmail = finalEmail;
-    approval.financialImpact.cashBeforeRp = liveCashBeforeRp;
-    approval.financialImpact.totalSpendRp = totalRp;
-    approval.financialImpact.cashAfterRp = Math.max(
-      0,
-      liveCashBeforeRp - totalRp
-    );
-    approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
-    approval.resolvedAt = now;
-    approval.resolvedBy = db.store.ownerName;
-    approval.resolutionNote =
-      input.resolutionNote?.trim() ||
-      (wasEdited
-        ? "Parameter kuantitas/email disesuaikan manusia lalu disetujui."
-        : "Disetujui penuh oleh pemilik toko.");
-
-    const po = finalizePurchaseOrderExecution({
-      approval,
-      finalItems: updatedItems,
-      finalNotes,
-      finalSupplierEmail: finalEmail,
-      emailDelivered: emailDispatch.delivered,
-      emailMode: emailDispatch.mode,
-      emailMessageText: messageText,
-      wasEdited,
-    });
-
-    approval.resultingPoId = po.id;
-    saveDatabase(db);
-
-    appendAuditLog({
-      actor: "HUMAN_OWNER",
-      actorLabel: db.store.ownerName,
-      eventType: wasEdited
-        ? "PO_EDITED_AND_EXECUTED"
-        : "PO_APPROVED_AND_EXECUTED",
-      summary: `Mengeksekusi ${po.poNumber} ke ${po.supplierName} senilai Rp${totalRp.toLocaleString("id-ID")}`,
-      details: `Email Resend (${emailDispatch.mode}) ke ${emailDispatch.to}: ${emailDispatch.delivered ? "Terkirim" : "Gagal"} | Sisa Kas: Rp${db.store.cashBalanceRp.toLocaleString("id-ID")}`,
-      badge: "APPROVED",
-    });
-
-    await flushDatabaseToCloud();
-    return { approval, createdPo: po, emailDispatch };
-  }
-
-  // 2. APPROVE LOW-STOCK ALERT EMAIL VIA RESEND
-  if (approval.payload.kind === "SEND_LOW_STOCK_EMAIL") {
-    let wasEdited = false;
-    const payload = approval.payload;
-    const finalEmail =
-      input.editedRecipientEmail?.trim() &&
-      input.editedRecipientEmail.trim() !== payload.recipientEmail
-        ? ((wasEdited = true), input.editedRecipientEmail.trim())
-        : payload.recipientEmail;
-    const finalSubject =
-      input.editedAlertSubject?.trim() &&
-      input.editedAlertSubject.trim() !== payload.subject
-        ? ((wasEdited = true), input.editedAlertSubject.trim())
-        : payload.subject;
-    const finalBody =
-      input.editedAlertBody?.trim() &&
-      input.editedAlertBody.trim() !== payload.bodyNote
-        ? ((wasEdited = true), input.editedAlertBody.trim())
-        : payload.bodyNote;
-
-    const textPreview = [
-      finalSubject,
-      finalBody,
-      `----------------------------------------`,
-      ...payload.items.map(
-        (i) =>
-          `• ${i.productName} (${i.sku}): Sisa ${i.currentStock} / min ${i.reorderPoint} (Est. habis ${i.estimatedDaysLeft} hr) - Pemasok: ${i.recommendedSupplier}`
-      ),
-    ].join("\n");
-
-    const emailDispatch = await sendResendEmail({
-      to: finalEmail,
-      subject: finalSubject,
-      html: buildLowStockAlertEmailHtml({
-        storeName: db.store.storeName,
-        subject: finalSubject,
-        bodyNote: finalBody,
-        items: payload.items,
-      }),
-      textPreview,
-      category: "LOW_STOCK_ALERT",
-    });
-
-    recordEmailDispatch(emailDispatch);
-
-    payload.recipientEmail = finalEmail;
-    payload.subject = finalSubject;
-    payload.bodyNote = finalBody;
-    approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
-    approval.resolvedAt = now;
-    approval.resolvedBy = db.store.ownerName;
-    approval.resolutionNote =
-      input.resolutionNote?.trim() || "Email peringatan stok menipis disetujui.";
-
-    saveDatabase(db);
-    appendAuditLog({
-      actor: "HUMAN_OWNER",
-      actorLabel: db.store.ownerName,
-      eventType: "LOW_STOCK_EMAIL_SENT",
-      summary: `Mengirim Email Peringatan Stok Menipis (${payload.items.length} SKU) ke ${emailDispatch.to}`,
-      details: `Resend API (${emailDispatch.mode}): ${emailDispatch.delivered ? "Terkirim" : emailDispatch.errorDetail || "Gagal"}`,
-      badge: "APPROVED",
-    });
-
-    await flushDatabaseToCloud();
-    return { approval, emailDispatch };
-  }
-
-  // 3. APPROVE DEAD-STOCK DISCOUNT CAMPAIGN -> Catalog Update + Resend Email
-  let wasEdited = false;
-  const payload = approval.payload;
-  const updatedPlans = payload.items.map((orig) => {
-    const override = input.editedDiscounts?.find(
-      (d) => d.productId === orig.productId
-    );
-    if (
-      override &&
-      override.discountPercent >= 0 &&
-      override.discountPercent <= 70 &&
-      override.discountPercent !== orig.proposedDiscountPercent
-    ) {
-      wasEdited = true;
-      const pct = Math.round(override.discountPercent);
-      const discountedPriceRp = Math.round(
-        orig.originalPriceRp * (1 - pct / 100)
-      );
-      return {
-        ...orig,
-        proposedDiscountPercent: pct,
-        discountedPriceRp,
-        estimatedMarginPerUnitRp: discountedPriceRp - orig.costPriceRp,
-      };
-    }
-    return orig;
-  });
-
-  const finalBroadcast =
-    input.editedBroadcastMessage !== undefined &&
-    input.editedBroadcastMessage.trim() !== payload.broadcastMessage
-      ? ((wasEdited = true), input.editedBroadcastMessage.trim())
-      : payload.broadcastMessage;
-
-  const finalEmail =
-    input.editedRecipientEmail?.trim() ||
-    payload.recipientEmail ||
-    db.guardrails.alertRecipientEmail;
-
-  for (const plan of updatedPlans) {
-    const prod = db.products.find((p) => p.id === plan.productId);
-    if (prod) {
-      prod.activeDiscountPercent = plan.proposedDiscountPercent;
-    }
-  }
-
-  const promoText = [
-    `KAMPANYE PROMO AKTIF - ${payload.campaignName}`,
-    finalBroadcast,
-    `----------------------------------------`,
-    ...updatedPlans.map(
-      (p) =>
-        `• ${p.productName}: Diskon ${p.proposedDiscountPercent}% (Rp${p.originalPriceRp.toLocaleString("id-ID")} -> Rp${p.discountedPriceRp.toLocaleString("id-ID")})`
-    ),
-    `----------------------------------------`,
-    `Disetujui oleh: ${db.store.ownerName}`,
-  ].join("\n");
-
-  const promoHtml = `
-    <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:620px;margin:0 auto;border:1px solid #e4e4e7;border-radius:10px;overflow:hidden;">
-      <div style="background:#1E3A8A;color:#fff;padding:20px 24px;">
-        <div style="font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#fde68a;font-weight:700;">Kampanye Cuci Gudang &bull; ${db.store.storeName}</div>
-        <h2 style="margin:6px 0 0;font-size:19px;">${payload.campaignName}</h2>
-      </div>
-      <div style="padding:20px 24px;color:#18181b;font-size:13px;">
-        <p style="margin:0 0 14px;">${finalBroadcast}</p>
-        <ul style="padding-left:18px;line-height:1.7;">
-          ${updatedPlans
+          const lines = finalItems
             .map(
-              (p) =>
-                `<li><strong>${p.productName}</strong> - Diskon <strong>${p.proposedDiscountPercent}%</strong> (<s>Rp${p.originalPriceRp.toLocaleString("id-ID")}</s> &rarr; <strong style="color:#1e3a8a;">Rp${p.discountedPriceRp.toLocaleString("id-ID")}</strong>)</li>`
+              (i, idx) =>
+                `${idx + 1}. ${i.productName} (${i.sku}) - ${i.quantity} pcs x Rp${i.unitPriceRp.toLocaleString("id-ID")} = Rp${i.subtotalRp.toLocaleString("id-ID")}`
             )
-            .join("")}
-        </ul>
-      </div>
-    </div>`;
+            .join("\n");
 
-  const emailDispatch = await sendResendEmail({
-    to: finalEmail,
-    subject: `[Promo Aktif] ${payload.campaignName} - ${db.store.storeName}`,
-    html: promoHtml,
-    textPreview: promoText,
-    category: "PROMO_CAMPAIGN",
+          const messageText = [
+            `PURCHASE ORDER RESMI (${poNumber}) - ${draft.store.storeName}`,
+            `Kepada: ${evaluation.supplier.name} (${evaluation.supplier.city})`,
+            `Email Pemasok (Tampilan Sintetis): ${finalEmail}`,
+            "----------------------------------------",
+            lines,
+            "----------------------------------------",
+            `Total Nilai PO: Rp${totalRp.toLocaleString("id-ID")}`,
+            `Estimasi Lead Time: ${evaluation.supplier.leadTimeDays} hari`,
+            `Catatan: ${finalNotes}`,
+            "Catatan Demo: Pembelian dan penerimaan disimulasikan saat disetujui.",
+            `Otorisasi HITL: ${draft.store.ownerName} (${wasEdited ? "Diedit & Disetujui" : "Disetujui"})`,
+          ].join("\n");
+
+          const po: PurchaseOrder = {
+            id: poId,
+            poNumber,
+            createdAt: approval.createdAt,
+            approvedAt: now,
+            approvedBy: `${draft.store.ownerName} (${wasEdited ? "Diedit & Disetujui" : "Disetujui"})`,
+            supplierId: evaluation.supplier.id,
+            supplierName: evaluation.supplier.name,
+            supplierCity: evaluation.supplier.city,
+            supplierEmail: finalEmail,
+            leadTimeDays: evaluation.supplier.leadTimeDays,
+            items: finalItems,
+            totalAmountRp: totalRp,
+            status: "APPROVED_EMAIL_PENDING",
+            dispatchStatus: "PENDING",
+            dispatchId,
+            approvalId: approval.id,
+            stockReceiptNote:
+              "Pembelian dan penerimaan disimulasikan saat disetujui",
+            emailDelivered: false,
+            emailMode:
+              process.env.RESEND_API_KEY?.trim() &&
+              process.env.RESEND_TEST_TO_EMAIL?.trim()
+                ? "LIVE_RESEND_API"
+                : "SIMULATED_EMAIL",
+            emailMessageText: messageText,
+            notes: finalNotes,
+          };
+
+          // Single debit ONLY - NEVER increment reservedCashRp for the same paid PO
+          draft.store.cashBalanceRp = evaluation.cashAfterRp;
+
+          draft.transactions.unshift({
+            id: makeUniqueId("TRX"),
+            timestamp: now,
+            type: "OUT",
+            category: "Pengadaan Stok (PO Disetujui)",
+            amountRp: totalRp,
+            description: `Pembayaran ${po.poNumber} ke ${po.supplierName} (${finalItems.length} SKU; pembelian dan penerimaan disimulasikan saat disetujui)`,
+            referenceId: po.poNumber,
+          });
+
+          for (const item of finalItems) {
+            const product = draft.products.find((p) => p.id === item.productId);
+            if (product) {
+              product.currentStock += item.quantity;
+            }
+          }
+          recalculateAllProductStatuses(draft);
+          draft.purchaseOrders.unshift(po);
+
+          const pendingDispatch: EmailDispatchRecord = {
+            id: dispatchId,
+            dispatchId,
+            idempotencyKey,
+            sentAt: now,
+            attemptedAt: now,
+            to: finalEmail,
+            subject: `[Purchase Order ${po.poNumber}] Pesanan Restock dari ${draft.store.storeName}`,
+            category: "PURCHASE_ORDER",
+            delivered: false,
+            dispatchStatus: "PENDING",
+            mode: po.emailMode,
+            textPreview: messageText,
+            approvalId: approval.id,
+            poId: po.id,
+          };
+          recordEmailDispatchToDraft(draft, pendingDispatch);
+
+          approval.payload.items = finalItems;
+          approval.payload.notes = finalNotes;
+          approval.payload.supplierEmail = finalEmail;
+          approval.title = `Purchase Order ke ${evaluation.supplier.name} (${finalItems.length} SKU - Rp${totalRp.toLocaleString("id-ID")})`;
+          approval.riskLevel = evaluation.riskLevel;
+          approval.guardrailsTriggered = evaluation.guardrailsTriggered;
+          approval.financialImpact = {
+            totalSpendRp: totalRp,
+            cashBeforeRp: evaluation.cashBeforeRp,
+            cashAfterRp: evaluation.cashAfterRp,
+            projectedRevenueRp: evaluation.projectedRevenueRp,
+          };
+          approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
+          approval.resolvedAt = now;
+          approval.resolvedBy = draft.store.ownerName;
+          approval.resolutionNote =
+            input.resolutionNote?.trim().slice(0, 400) ||
+            (wasEdited
+              ? "Parameter kuantitas/email disesuaikan manusia lalu disetujui."
+              : "Disetujui penuh oleh pemilik toko.");
+          approval.resultingPoId = po.id;
+          approval.dispatchStatus = "PENDING";
+          approval.dispatchId = dispatchId;
+          approval.idempotencyKey = idempotencyKey;
+          approval.decisionFingerprint = fingerprint;
+          approval.lastRequestId = input.requestId;
+
+          appendAuditLogToDraft(draft, {
+            actor: "HUMAN_OWNER",
+            actorLabel: draft.store.ownerName,
+            eventType: wasEdited
+              ? "PO_EDITED_AND_EXECUTED"
+              : "PO_APPROVED_AND_EXECUTED",
+            summary: `Menyetujui ${po.poNumber} ke ${po.supplierName} senilai Rp${totalRp.toLocaleString("id-ID")}`,
+            details: `Satu debit tercatat; pembelian dan penerimaan disimulasikan saat disetujui | Sisa Kas: Rp${draft.store.cashBalanceRp.toLocaleString("id-ID")} | Pengiriman surel: PENDING`,
+            badge: "APPROVED",
+          });
+
+          const emailJob = buildEmailJobForApprovedRecord(
+            draft,
+            approval,
+            po,
+            dispatchId,
+            idempotencyKey
+          );
+
+          return {
+            alreadyProcessed: false,
+            approval: structuredClone(approval),
+            createdPo: structuredClone(po),
+            emailDispatch: structuredClone(pendingDispatch),
+            emailJob,
+          };
+        }
+
+        // 2. APPROVE LOW-STOCK ALERT EMAIL
+        if (approval.payload.kind === "SEND_LOW_STOCK_EMAIL") {
+          let wasEdited = false;
+          const payload = approval.payload;
+          const finalEmail = assertSyntheticDemoEmail(
+            input.editedRecipientEmail?.trim() || payload.recipientEmail,
+            "Email peringatan"
+          );
+          if (finalEmail !== payload.recipientEmail.toLowerCase()) {
+            wasEdited = true;
+          }
+          const finalSubject =
+            input.editedAlertSubject !== undefined &&
+            input.editedAlertSubject.trim() !== payload.subject
+              ? ((wasEdited = true), input.editedAlertSubject.trim().slice(0, 180))
+              : payload.subject;
+          const finalBody =
+            input.editedAlertBody !== undefined &&
+            input.editedAlertBody.trim() !== payload.bodyNote
+              ? ((wasEdited = true), input.editedAlertBody.trim().slice(0, 600))
+              : payload.bodyNote;
+
+          if (!finalSubject || !finalBody) {
+            throw new ValidationError(
+              "Subjek dan isi peringatan surel tidak boleh kosong."
+            );
+          }
+
+          payload.recipientEmail = finalEmail;
+          payload.subject = finalSubject;
+          payload.bodyNote = finalBody;
+
+          const dispatchId = makeUniqueId("DSP");
+          const idempotencyKey = `kasstok-alert-${approval.id}-${sha256Short({
+            finalEmail,
+            finalSubject,
+            finalBody,
+          })}`;
+
+          const emailJob = buildEmailJobForApprovedRecord(
+            draft,
+            approval,
+            undefined,
+            dispatchId,
+            idempotencyKey
+          );
+
+          const pendingDispatch: EmailDispatchRecord = {
+            id: dispatchId,
+            dispatchId,
+            idempotencyKey,
+            sentAt: now,
+            attemptedAt: now,
+            to: finalEmail,
+            subject: finalSubject,
+            category: "LOW_STOCK_ALERT",
+            delivered: false,
+            dispatchStatus: "PENDING",
+            mode:
+              process.env.RESEND_API_KEY?.trim() &&
+              process.env.RESEND_TEST_TO_EMAIL?.trim()
+                ? "LIVE_RESEND_API"
+                : "SIMULATED_EMAIL",
+            textPreview: emailJob.textPreview,
+            approvalId: approval.id,
+          };
+          recordEmailDispatchToDraft(draft, pendingDispatch);
+
+          approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
+          approval.resolvedAt = now;
+          approval.resolvedBy = draft.store.ownerName;
+          approval.resolutionNote =
+            input.resolutionNote?.trim().slice(0, 400) ||
+            "Email peringatan stok menipis disetujui.";
+          approval.dispatchStatus = "PENDING";
+          approval.dispatchId = dispatchId;
+          approval.idempotencyKey = idempotencyKey;
+          approval.decisionFingerprint = fingerprint;
+          approval.lastRequestId = input.requestId;
+
+          appendAuditLogToDraft(draft, {
+            actor: "HUMAN_OWNER",
+            actorLabel: draft.store.ownerName,
+            eventType: "LOW_STOCK_EMAIL_APPROVED",
+            summary: `Menyetujui pengiriman Email Peringatan Stok (${payload.items.length} SKU) ke ${finalEmail}`,
+            details: "Status pengiriman surel: PENDING.",
+            badge: "APPROVED",
+          });
+
+          return {
+            alreadyProcessed: false,
+            approval: structuredClone(approval),
+            emailDispatch: structuredClone(pendingDispatch),
+            emailJob,
+          };
+        }
+
+        // 3. APPROVE DEAD-STOCK DISCOUNT CAMPAIGN
+        let wasEdited = false;
+        const payload = approval.payload;
+
+        if (input.editedDiscounts) {
+          const seen = new Set<string>();
+          for (const d of input.editedDiscounts) {
+            if (seen.has(d.productId)) {
+              throw new ValidationError(`Duplikat edit diskon pada ${d.productId}.`);
+            }
+            seen.add(d.productId);
+            if (!payload.items.some((orig) => orig.productId === d.productId)) {
+              throw new ValidationError(
+                `Produk ${d.productId} tidak terdapat pada draf promo ini.`
+              );
+            }
+          }
+        }
+
+        const requestedDiscounts = payload.items.map((orig) => {
+          const override = input.editedDiscounts?.find(
+            (d) => d.productId === orig.productId
+          );
+          const pct =
+            override !== undefined
+              ? override.discountPercent
+              : orig.proposedDiscountPercent;
+          if (pct !== orig.proposedDiscountPercent) {
+            wasEdited = true;
+          }
+          return { productId: orig.productId, discountPercent: pct };
+        });
+
+        const evaluation = evaluateDiscountPolicy({
+          db: draft,
+          items: requestedDiscounts,
+        });
+        if (!evaluation.allowed) {
+          throw new BusinessRuleError(evaluation.errors.join(" "));
+        }
+
+        const finalBroadcast =
+          input.editedBroadcastMessage !== undefined &&
+          input.editedBroadcastMessage.trim() !== payload.broadcastMessage
+            ? ((wasEdited = true), input.editedBroadcastMessage.trim().slice(0, 500))
+            : payload.broadcastMessage;
+        if (!finalBroadcast) {
+          throw new ValidationError("Teks siaran promosi tidak boleh kosong.");
+        }
+
+        const finalEmail = assertSyntheticDemoEmail(
+          input.editedRecipientEmail?.trim() ||
+            payload.recipientEmail ||
+            draft.guardrails.alertRecipientEmail,
+          "Email tujuan promo"
+        );
+        if (finalEmail !== payload.recipientEmail.toLowerCase()) {
+          wasEdited = true;
+        }
+
+        for (const plan of evaluation.items) {
+          const prod = draft.products.find((p) => p.id === plan.productId);
+          if (prod) {
+            prod.activeDiscountPercent = plan.proposedDiscountPercent;
+          }
+        }
+
+        payload.items = evaluation.items;
+        payload.broadcastMessage = finalBroadcast;
+        payload.recipientEmail = finalEmail;
+
+        const dispatchId = makeUniqueId("DSP");
+        const idempotencyKey = `kasstok-promo-${approval.id}-${sha256Short({
+          finalEmail,
+          finalBroadcast,
+          items: evaluation.items,
+        })}`;
+
+        const emailJob = buildEmailJobForApprovedRecord(
+          draft,
+          approval,
+          undefined,
+          dispatchId,
+          idempotencyKey
+        );
+
+        const pendingDispatch: EmailDispatchRecord = {
+          id: dispatchId,
+          dispatchId,
+          idempotencyKey,
+          sentAt: now,
+          attemptedAt: now,
+          to: finalEmail,
+          subject: emailJob.subject,
+          category: "PROMO_CAMPAIGN",
+          delivered: false,
+          dispatchStatus: "PENDING",
+          mode:
+            process.env.RESEND_API_KEY?.trim() &&
+            process.env.RESEND_TEST_TO_EMAIL?.trim()
+              ? "LIVE_RESEND_API"
+              : "SIMULATED_EMAIL",
+          textPreview: emailJob.textPreview,
+          approvalId: approval.id,
+        };
+        recordEmailDispatchToDraft(draft, pendingDispatch);
+
+        approval.title = `${payload.campaignName} (${evaluation.items.length} SKU - Maks Diskon ${evaluation.maxProposedPct}%)`;
+        approval.riskLevel = evaluation.riskLevel;
+        approval.guardrailsTriggered = evaluation.guardrailsTriggered;
+        approval.financialImpact.projectedRevenueRp =
+          evaluation.projectedCashRecoveryRp;
+        approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
+        approval.resolvedAt = now;
+        approval.resolvedBy = draft.store.ownerName;
+        approval.resolutionNote =
+          input.resolutionNote?.trim().slice(0, 400) ||
+          (wasEdited
+            ? "Besaran diskon disesuaikan oleh pemilik toko lalu diaktifkan."
+            : "Kampanye diskon disetujui dan disiarkan.");
+        approval.dispatchStatus = "PENDING";
+        approval.dispatchId = dispatchId;
+        approval.idempotencyKey = idempotencyKey;
+        approval.decisionFingerprint = fingerprint;
+        approval.lastRequestId = input.requestId;
+
+        appendAuditLogToDraft(draft, {
+          actor: "HUMAN_OWNER",
+          actorLabel: draft.store.ownerName,
+          eventType: "PROMO_APPROVED_AND_EXECUTED",
+          summary: `Mengaktifkan ${payload.campaignName} pada ${evaluation.items.length} SKU dead-stock (maks ${evaluation.maxProposedPct}%)`,
+          details: `Pengiriman surel promo ke ${finalEmail}: PENDING.`,
+          badge: "APPROVED",
+        });
+
+        return {
+          alreadyProcessed: false,
+          approval: structuredClone(approval),
+          emailDispatch: structuredClone(pendingDispatch),
+          emailJob,
+        };
+      },
+    });
+  } catch (err) {
+    // On CAS conflict (e.g. two simultaneous clicks), re-read and return idempotent result
+    // if the exact same approval & decision already succeeded!
+    if (err instanceof StoreConflictError && err.code === "STATE_VERSION_CONFLICT") {
+      const latest = await loadSessionSnapshot(sessionId);
+      const apr = latest.db.pendingApprovals.find(
+        (a) => a.id === input.approvalId
+      );
+      if (apr && apr.status !== "PENDING") {
+        const expectedFp = buildDecisionFingerprint(apr, input);
+        if (apr.decisionFingerprint === expectedFp) {
+          const existingPo = apr.resultingPoId
+            ? latest.db.purchaseOrders.find((p) => p.id === apr.resultingPoId)
+            : undefined;
+          const existingDispatch = apr.dispatchId
+            ? latest.db.emailDispatches.find(
+                (e) => e.dispatchId === apr.dispatchId
+              )
+            : undefined;
+          return {
+            approval: apr,
+            createdPo: existingPo,
+            emailDispatch: existingDispatch,
+            alreadyProcessed: true,
+            snapshot: latest,
+          };
+        }
+        throw new StoreConflictError(
+          "APPROVAL_ALREADY_RESOLVED",
+          `Draf ${apr.id} telah diproses bersamaan dengan status ${apr.status}. Muat ulang data terbaru.`,
+          latest.version
+        );
+      }
+    }
+    throw err;
+  }
+
+  // If already processed idempotently or REJECTED -> do NOT dispatch email!
+  if (phase1.result.alreadyProcessed || !phase1.result.emailJob) {
+    return {
+      approval: phase1.result.approval,
+      createdPo: phase1.result.createdPo,
+      emailDispatch: phase1.result.emailDispatch,
+      alreadyProcessed: phase1.result.alreadyProcessed,
+      snapshot: phase1.snapshot,
+    };
+  }
+
+  // Phase 2: Only the winning CAS committer sends the email and records dispatch result
+  const phase2 = await executePhase2DispatchAndPersist(
+    sessionId,
+    phase1.result.approval.id,
+    phase1.result.createdPo?.id,
+    phase1.result.emailJob
+  );
+
+  return {
+    approval: phase2.approval,
+    createdPo: phase2.createdPo ?? phase1.result.createdPo,
+    emailDispatch: phase2.dispatch,
+    alreadyProcessed: false,
+    snapshot: phase2.snapshot,
+  };
+}
+
+/**
+ * Retries ONLY the email dispatch for an already-approved PO/Alert/Promo whose email
+ * previously FAILED or was UNKNOWN, without EVER debiting cash or adding stock twice.
+ */
+export async function retryApprovalEmailInSession(
+  sessionId: string,
+  input: RetryEmailInput
+): Promise<{
+  approval: PendingApproval;
+  createdPo?: PurchaseOrder;
+  emailDispatch: EmailDispatchRecord;
+  snapshot: SessionSnapshot;
+}> {
+  if (!input.confirmed) {
+    throw new ValidationError(
+      "Kirim ulang surel memerlukan konfirmasi eksplisit pemilik toko (confirmed: true)."
+    );
+  }
+
+  await enforceRateLimit(sessionId, "EMAIL");
+
+  const phase1 = await commitSessionMutation<{
+    approvalId: string;
+    poId?: string;
+    emailJob: SendResendEmailParams;
+  }>({
+    sessionId,
+    expectedVersion: input.expectedVersion,
+    mutate(draft, currentVersion) {
+      const approval = draft.pendingApprovals.find(
+        (a) => a.id === input.approvalId
+      );
+      if (!approval) {
+        throw new ValidationError("Data persetujuan tidak ditemukan.");
+      }
+      if (
+        approval.status !== "APPROVED" &&
+        approval.status !== "EDITED_AND_APPROVED"
+      ) {
+        throw new StoreConflictError(
+          "APPROVAL_NOT_APPROVED",
+          "Hanya aksi yang sudah disetujui pemilik yang boleh dikirim ulang surelnya.",
+          currentVersion
+        );
+      }
+
+      const currentStatus = approval.dispatchStatus ?? "FAILED";
+      if (
+        currentStatus !== "FAILED" &&
+        currentStatus !== "UNKNOWN"
+      ) {
+        throw new StoreConflictError(
+          "EMAIL_RETRY_NOT_ALLOWED",
+          `Status surel saat ini adalah ${currentStatus}; kirim ulang hanya diizinkan untuk status FAILED atau UNKNOWN.`,
+          currentVersion
+        );
+      }
+
+      const prevDispatch = approval.dispatchId
+        ? draft.emailDispatches.find(
+            (e) => e.dispatchId === approval.dispatchId
+          )
+        : undefined;
+
+      const lastAttemptMs = prevDispatch?.attemptedAt
+        ? new Date(prevDispatch.attemptedAt).getTime()
+        : 0;
+      const outside24hWindow =
+        lastAttemptMs > 0 && Date.now() - lastAttemptMs > 24 * 60 * 60 * 1000;
+
+      if (
+        currentStatus === "UNKNOWN" &&
+        outside24hWindow &&
+        !input.acknowledgeUnknownOutside24h
+      ) {
+        throw new BusinessRuleError(
+          "Percobaan pengiriman sebelumnya berstatus tidak pasti (UNKNOWN) dan telah melampaui jendela idempotensi 24 jam penyedia. Konfirmasikan ulang bila Anda telah memverifikasi surel belum diterima.",
+          { requiresOutside24hConfirmation: true }
+        );
+      }
+
+      const linkedPo = approval.resultingPoId
+        ? draft.purchaseOrders.find((p) => p.id === approval.resultingPoId)
+        : undefined;
+
+      // Keep fixed Idempotency-Key within provider's 24h window for identical payload;
+      // mint fresh dispatch/idempotency key only if failed cleanly or outside 24h with confirmation
+      const useFreshKey = currentStatus === "FAILED" || outside24hWindow;
+      const dispatchId = useFreshKey
+        ? makeUniqueId("DSP")
+        : approval.dispatchId || makeUniqueId("DSP");
+      const idempotencyKey = useFreshKey
+        ? `kasstok-retry-${dispatchId}-${sha256Short({
+            approvalId: approval.id,
+            payload: approval.payload,
+          })}`
+        : approval.idempotencyKey || `kasstok-retry-${dispatchId}`;
+
+      const emailJob = buildEmailJobForApprovedRecord(
+        draft,
+        approval,
+        linkedPo,
+        dispatchId,
+        idempotencyKey
+      );
+
+      const now = new Date().toISOString();
+      approval.dispatchStatus = "PENDING";
+      approval.dispatchId = dispatchId;
+      approval.idempotencyKey = idempotencyKey;
+
+      if (linkedPo) {
+        linkedPo.dispatchStatus = "PENDING";
+        linkedPo.dispatchId = dispatchId;
+        linkedPo.status = "APPROVED_EMAIL_PENDING";
+      }
+
+      recordEmailDispatchToDraft(draft, {
+        id: dispatchId,
+        dispatchId,
+        idempotencyKey,
+        sentAt: now,
+        attemptedAt: now,
+        to: emailJob.to,
+        subject: emailJob.subject,
+        category: emailJob.category,
+        delivered: false,
+        dispatchStatus: "PENDING",
+        mode:
+          process.env.RESEND_API_KEY?.trim() &&
+          process.env.RESEND_TEST_TO_EMAIL?.trim()
+            ? "LIVE_RESEND_API"
+            : "SIMULATED_EMAIL",
+        textPreview: emailJob.textPreview,
+        approvalId: approval.id,
+        poId: linkedPo?.id,
+      });
+
+      appendAuditLogToDraft(draft, {
+        actor: "HUMAN_OWNER",
+        actorLabel: draft.store.ownerName,
+        eventType: "EMAIL_RETRY_REQUESTED",
+        summary: `Meminta kirim ulang surel saja untuk ${linkedPo ? linkedPo.poNumber : approval.id}`,
+        details:
+          "Tidak ada debit kas kedua atau penambahan stok ulang. Payload tetap identik.",
+        badge: "GUARDED",
+      });
+
+      return {
+        approvalId: approval.id,
+        poId: linkedPo?.id,
+        emailJob,
+      };
+    },
   });
 
-  recordEmailDispatch(emailDispatch);
+  const phase2 = await executePhase2DispatchAndPersist(
+    sessionId,
+    phase1.result.approvalId,
+    phase1.result.poId,
+    phase1.result.emailJob
+  );
 
-  payload.items = updatedPlans;
-  payload.broadcastMessage = finalBroadcast;
-  payload.recipientEmail = finalEmail;
-  approval.status = wasEdited ? "EDITED_AND_APPROVED" : "APPROVED";
-  approval.resolvedAt = now;
-  approval.resolvedBy = db.store.ownerName;
-  approval.resolutionNote =
-    input.resolutionNote?.trim() ||
-    (wasEdited
-      ? "Besaran diskon disesuaikan oleh pemilik toko lalu diaktifkan."
-      : "Kampanye diskon disetujui dan disiarkan.");
-
-  saveDatabase(db);
-
-  appendAuditLog({
-    actor: "HUMAN_OWNER",
-    actorLabel: db.store.ownerName,
-    eventType: "PROMO_APPROVED_AND_BROADCASTED",
-    summary: `Mengaktifkan ${payload.campaignName} pada ${updatedPlans.length} SKU dead-stock`,
-    details: `Email Resend (${emailDispatch.mode}) ke ${emailDispatch.to}: ${emailDispatch.delivered ? "Terkirim" : "Gagal"}`,
-    badge: "APPROVED",
-  });
-
-  await flushDatabaseToCloud();
-  return { approval, emailDispatch };
+  return {
+    approval: phase2.approval,
+    createdPo: phase2.createdPo,
+    emailDispatch: phase2.dispatch,
+    snapshot: phase2.snapshot,
+  };
 }

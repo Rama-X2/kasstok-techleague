@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -16,10 +16,12 @@ import {
   List,
   Mail,
   Menu,
+  MessageSquare,
   Pencil,
   Plus,
   Printer,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Search,
   Send,
@@ -36,15 +38,23 @@ import {
   X,
 } from "lucide-react";
 import {
+  AgentIntent,
   AgentRunRecord,
   BusinessReportType,
+  EmailDispatchRecord,
   GeneratedReport,
   KasStokDatabase,
   Product,
   PurchaseOrder,
+  RuntimeInfo,
+  StockHealthStatus,
   Supplier,
 } from "@/types/kasstok";
-import { ApprovalGateCard } from "./ApprovalGateCard";
+import {
+  ApprovalResolveRequest,
+  ApprovalReviseRequest,
+} from "./ApprovalGateCard";
+import { ApprovalQueue, DecisionProofRecord } from "./ApprovalQueue";
 import { CashflowRecapPanel } from "./CashflowRecapPanel";
 import { ExecutionTracePanel } from "./ExecutionTracePanel";
 import { FloatingAgentChat } from "./FloatingAgentChat";
@@ -54,10 +64,16 @@ import {
   AddSupplierModal,
   EditProductModal,
   EditSupplierModal,
+  ModalSubmitResult,
   QuickSaleModal,
   StockActionModal,
 } from "./OperationsModals";
-import { formatRp, openPrintablePurchaseOrder } from "@/lib/pdf-po";
+import { SummaryMetrics } from "./SummaryMetrics";
+import {
+  describeDispatchStatusLabel,
+  formatRp,
+  openPrintablePurchaseOrder,
+} from "@/lib/pdf-po";
 import {
   downloadBusinessReportCsv,
   downloadBusinessReportOffice,
@@ -65,15 +81,12 @@ import {
   openPrintableBusinessReport,
   parseSpreadsheetFile,
 } from "@/lib/report-export";
+import { UNIFIED_SAMPLE_DAILY_CSV } from "@/lib/daily-recap";
+import { escapeCsvCell, jakartaDateSlug } from "@/lib/validation";
 
 interface KasStokWorkspaceProps {
   initialDb: KasStokDatabase;
-  runtimeInfo: {
-    geminiConfigured: boolean;
-    geminiModel: string;
-    resendConfigured: boolean;
-    supabaseConfigured: boolean;
-  };
+  runtimeInfo: RuntimeInfo;
 }
 
 type ActiveTab =
@@ -83,39 +96,75 @@ type ActiveTab =
   | "PROCUREMENT"
   | "GUARDRAILS";
 
-const SAMPLE_DAILY_CSV = `sku,qty_sold,channel
-FAS-Koko-L,4,Shopee Mall UMKM
-FAS-Pash-Htm,8,TikTok Shop
-ELK-GaN-33W,6,Tokopedia
-FAS-Tote-Kanvas,5,Shopee Mall UMKM
-EXPENSE,125000,Biaya iklan Shopee Ads & packing harian`;
-
-const QUICK_SCENARIOS = [
+const QUICK_SCENARIOS: Array<{
+  title: string;
+  hint: string;
+  prompt: string;
+  intent: AgentIntent;
+}> = [
   {
     title: "Audit stok kritis & siapkan PO aman kas",
     hint: "Bandingkan 3 pemasok, jaga cadangan kas & kirim email PO",
     prompt:
       "Cek barang yang stoknya kritis minggu ini, sesuaikan dengan batas aman saldo kas toko, bandingkan harga grosir supplier terbaik, lalu siapkan draf Purchase Order.",
+    intent: "RESTOCK",
   },
   {
     title: "Buat dokumen laporan penjualan & stok (PDF/Excel/Word)",
     hint: "Hasilkan berkas resmi siap cetak PDF, Excel (.xlsx) & Word (.docx)",
     prompt:
       "Buatkan dokumen laporan penjualan dan laporan stok barang lengkap siap unduh dalam format PDF, Excel (.xlsx), dan Word (.docx) dari data terbaru toko.",
+    intent: "REPORT",
   },
   {
     title: "Cek jumlah pembeli & sebaran order",
     hint: "Hitung pembeli unik, repeat order & omzet tiap kanal",
     prompt:
       "Berapa orang yang sudah melakukan order saat ini? Tampilkan jumlah pembeli unik, total pesanan, dan sebaran omzet per kanal penjualan.",
+    intent: "CUSTOMERS",
   },
   {
     title: "Cairkan barang dead-stock dengan promo",
     hint: "Hitung diskon aman di atas HPP modal & update etalase",
     prompt:
       "Audit produk dead-stock yang mengendap lebih dari 35 hari di gudang, hitung diskon cuci gudang yang tetap aman di atas harga modal (HPP), dan siapkan kampanye promonya.",
+    intent: "DISCOUNT",
   },
 ];
+
+function formatEmailBadge(em: EmailDispatchRecord): {
+  label: string;
+  cls: string;
+} {
+  const st = em.dispatchStatus ?? (em.mode === "SIMULATED_EMAIL" ? "SIMULATED" : em.delivered ? "ACCEPTED" : "FAILED");
+  switch (st) {
+    case "ACCEPTED":
+      return {
+        label: "DITERIMA RESEND",
+        cls: "bg-emerald-50 text-emerald-700",
+      };
+    case "SIMULATED":
+      return {
+        label: "SIMULASI LOKAL",
+        cls: "bg-slate-100 text-slate-700",
+      };
+    case "PENDING":
+      return {
+        label: "MENUNGGU",
+        cls: "bg-blue-50 text-blue-700",
+      };
+    case "UNKNOWN":
+      return {
+        label: "TIDAK PASTI",
+        cls: "bg-amber-50 text-amber-800",
+      };
+    default:
+      return {
+        label: "GAGAL",
+        cls: "bg-rose-50 text-rose-700",
+      };
+  }
+}
 
 function triggerCsvDownload(filename: string, csvContent: string): void {
   const blob = new Blob(["\uFEFF" + csvContent], {
@@ -157,12 +206,17 @@ export function KasStokWorkspace({
   runtimeInfo,
 }: KasStokWorkspaceProps) {
   const [db, setDb] = useState<KasStokDatabase>(initialDb);
+  const [liveRuntimeInfo, setLiveRuntimeInfo] =
+    useState<RuntimeInfo>(runtimeInfo);
   const [activeTab, setActiveTab] = useState<ActiveTab>("COMMAND_CENTER");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [promptInput, setPromptInput] = useState(QUICK_SCENARIOS[0].prompt);
   const [isRunningAgent, setIsRunningAgent] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isTestingEmail, setIsTestingEmail] = useState(false);
+  const [retryingEmailId, setRetryingEmailId] = useState<string | null>(null);
+  const [isSyncingState, setIsSyncingState] = useState(false);
+  const [isServiceUnavailable, setIsServiceUnavailable] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRunRecord | null>(
     initialDb.agentRuns[0] ?? null
   );
@@ -173,11 +227,23 @@ export function KasStokWorkspace({
     useState<GeneratedReport | null>(null);
   const [generatingReportType, setGeneratingReportType] =
     useState<BusinessReportType | null>(null);
-  const [proactiveLowStockProduct, setProactiveLowStockProduct] =
-    useState<Product | null>(null);
+  const [proactiveTransitions, setProactiveTransitions] = useState<
+    Array<{ product: Product; previousStatus: StockHealthStatus }>
+  >([]);
+  const [lastDecisionProof, setLastDecisionProof] =
+    useState<DecisionProofRecord | null>(null);
+  const [popupBlockedNotice, setPopupBlockedNotice] = useState<{
+    message: string;
+    onRetry: () => void;
+  } | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const approvalHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const chatTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const activeOpIdRef = useRef(0);
+  const isBusyRef = useRef(false);
 
   // Modals
   const [showAddProduct, setShowAddProduct] = useState(false);
@@ -231,6 +297,10 @@ export function KasStokWorkspace({
   const pendingApprovals = db.pendingApprovals.filter(
     (a) => a.status === "PENDING"
   );
+  const criticalProductsCount = db.products.filter(
+    (p) => p.status === "CRITICAL_LOW"
+  ).length;
+  const lowProductsCount = db.products.filter((p) => p.status === "LOW").length;
   const criticalAndLowProducts = db.products.filter(
     (p) => p.status === "CRITICAL_LOW" || p.status === "LOW"
   );
@@ -251,6 +321,11 @@ export function KasStokWorkspace({
     0,
     db.store.cashBalanceRp - db.guardrails.minSafeCashReserveRp
   );
+  const reserveBreached =
+    db.store.cashBalanceRp < db.guardrails.minSafeCashReserveRp;
+  const reserveDeficitRp = reserveBreached
+    ? db.guardrails.minSafeCashReserveRp - db.store.cashBalanceRp
+    : 0;
   const reserveRatioPercent =
     db.store.cashBalanceRp > 0
       ? Math.min(
@@ -261,18 +336,125 @@ export function KasStokWorkspace({
         )
       : 100;
 
+  useEffect(() => {
+    isBusyRef.current = isRunningAgent || isResetting || isTestingEmail;
+  }, [isRunningAgent, isResetting, isTestingEmail]);
+
+  const applyServerSnapshot = useCallback(
+    (
+      nextDb: KasStokDatabase,
+      nextVersion?: number,
+      nextRuntimeInfo?: RuntimeInfo
+    ) => {
+      setDb(nextDb);
+      setIsServiceUnavailable(false);
+      if (nextRuntimeInfo) {
+        setLiveRuntimeInfo(nextRuntimeInfo);
+      } else if (typeof nextVersion === "number") {
+        setLiveRuntimeInfo((prev) => ({ ...prev, version: nextVersion }));
+      }
+      setMaxAutoSpendRp(nextDb.guardrails.maxAutoSpendRp);
+      setMinSafeCashReserveRp(nextDb.guardrails.minSafeCashReserveRp);
+      setMaxAutoDiscountPercent(nextDb.guardrails.maxAutoDiscountPercent);
+      setRequireWebhookApproval(true);
+      setAlertRecipientEmail(nextDb.guardrails.alertRecipientEmail);
+      setTestEmailTarget(nextDb.guardrails.alertRecipientEmail);
+    },
+    []
+  );
+
+  const syncStateFromServer = useCallback(
+    async (noticeMessage?: string) => {
+      const opId = ++activeOpIdRef.current;
+      setIsSyncingState(true);
+      try {
+        const res = await fetch("/api/state", { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (opId !== activeOpIdRef.current) return;
+        if (res.status === 503) {
+          setIsServiceUnavailable(true);
+          setErrorMessage(
+            data.error ||
+              "Penyimpanan cloud sementara tidak dapat diakses. Klik Coba Lagi."
+          );
+          return;
+        }
+        if (!res.ok || !data.db) {
+          throw new Error(data.error || "Gagal menyinkronkan data sesi.");
+        }
+        applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+        if (data.db.agentRuns?.length === 0) {
+          setLatestRun(null);
+        } else if (data.db.agentRuns?.[0]) {
+          setLatestRun((prev) =>
+            prev && data.db.agentRuns.some((r: AgentRunRecord) => r.id === prev.id)
+              ? prev
+              : data.db.agentRuns[0]
+          );
+        }
+        if (noticeMessage) {
+          setErrorMessage(noticeMessage);
+        } else {
+          setErrorMessage(null);
+        }
+      } catch (err) {
+        if (opId !== activeOpIdRef.current) return;
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Gagal memuat ulang data sesi terbaru."
+        );
+      } finally {
+        if (opId === activeOpIdRef.current) {
+          setIsSyncingState(false);
+        }
+      }
+    },
+    [applyServerSnapshot]
+  );
+
+  // Re-sync state cleanly when browser tab regains focus while idle
+  useEffect(() => {
+    const onFocus = () => {
+      if (!isBusyRef.current) {
+        void syncStateFromServer();
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [syncStateFromServer]);
+
   const handleRunAgent = async (
     overridePrompt?: string,
-    opts?: { isAdaptiveReplan?: boolean; replanReason?: string }
-  ) => {
+    opts?: {
+      intent?: AgentIntent;
+      isAdaptiveReplan?: boolean;
+      replanOfApprovalId?: string;
+      replanReason?: string;
+      constraints?: {
+        maxBudgetRp?: number;
+        productIds?: string[];
+        maxDiscountPercent?: number;
+      };
+      csvContent?: string;
+      csvFileName?: string;
+      startNewThread?: boolean;
+      stayOnCurrentTab?: boolean;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
     const targetPrompt = (overridePrompt ?? promptInput).trim();
-    if (!targetPrompt || isRunningAgent) return;
+    if (!targetPrompt || isRunningAgent) {
+      return { ok: false, error: "Agen sedang sibuk atau instruksi kosong." };
+    }
 
+    const opId = ++activeOpIdRef.current;
     setErrorMessage(null);
     setBannerMessage(null);
-    setProactiveLowStockProduct(null);
+    setIsServiceUnavailable(false);
     setIsRunningAgent(true);
-    setActiveTab("COMMAND_CENTER");
+    if (!opts?.stayOnCurrentTab) {
+      setActiveTab("COMMAND_CENTER");
+    }
 
     try {
       const res = await fetch("/api/agent", {
@@ -280,16 +462,30 @@ export function KasStokWorkspace({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: targetPrompt,
-          previousInteractionId: latestRun?.interactionId,
+          intent: opts?.intent,
           isAdaptiveReplan: opts?.isAdaptiveReplan,
+          replanOfApprovalId: opts?.replanOfApprovalId,
           replanReason: opts?.replanReason,
+          constraints: opts?.constraints,
+          csvContent: opts?.csvContent,
+          csvFileName: opts?.csvFileName,
+          startNewThread: opts?.startNewThread,
+          expectedVersion: liveRuntimeInfo.version,
         }),
       });
       const rawText = await res.text();
+      // Drop stale response if user clicked Reset or triggered a newer operation
+      if (opId !== activeOpIdRef.current) {
+        return { ok: false };
+      }
+
       let data: {
         error?: string;
+        code?: string;
         run?: AgentRunRecord;
         db?: KasStokDatabase;
+        version?: number;
+        runtimeInfo?: RuntimeInfo;
         newApprovals?: Array<{ id: string }>;
         generatedReports?: GeneratedReport[];
       };
@@ -298,21 +494,42 @@ export function KasStokWorkspace({
       } catch {
         throw new Error(
           res.status === 504
-            ? "Waktu tunggu server habis (HTTP 504). Silakan klik Jalankan Agen AI kembali."
+            ? "Waktu tunggu server habis (HTTP 504). Silakan kirim ulang."
             : `Respons server tidak valid (HTTP ${res.status}). Silakan coba lagi.`
         );
       }
+
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        const msg =
+          data.error ||
+          "Penyimpanan cloud sementara tidak tersedia. Klik Coba Lagi.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+
+      if (res.status === 409) {
+        const msg =
+          data.error ||
+          "Data sesi berubah atau telah direset saat agen berjalan. Memuat ulang data terbaru.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
+      }
+
       if (!res.ok || !data.run || !data.db) {
         throw new Error(data.error || "Gagal menjalankan analisis agen.");
       }
+
       setLatestRun(data.run);
-      setDb(data.db);
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+      setProactiveTransitions([]);
+
       const createdApprovals = data.newApprovals ?? [];
       const createdReports = data.generatedReports ?? [];
       if (createdReports.length > 0) {
         setLastGeneratedReport(createdReports[0]);
         setBannerMessage(
-          `${createdReports.length} dokumen laporan resmi (${createdReports.map((r) => r.title).join(", ")}) siap cetak PDF & unduh CSV.`
+          `${createdReports.length} dokumen laporan resmi (${createdReports.map((r) => r.title).join(", ")}) siap diunduh.`
         );
       } else if (createdApprovals.length > 0) {
         setLastGeneratedReport(null);
@@ -320,12 +537,17 @@ export function KasStokWorkspace({
           `${createdApprovals.length} draf keputusan bisnis siap ditinjau di Gerbang Persetujuan (HITL).`
         );
       }
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Terjadi kesalahan jaringan."
-      );
+      if (opId !== activeOpIdRef.current) return { ok: false };
+      const msg =
+        err instanceof Error ? err.message : "Terjadi kesalahan jaringan.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     } finally {
-      setIsRunningAgent(false);
+      if (opId === activeOpIdRef.current) {
+        setIsRunningAgent(false);
+      }
     }
   };
 
@@ -337,11 +559,14 @@ export function KasStokWorkspace({
     setErrorMessage(null);
     try {
       const parsed = await parseSpreadsheetFile(file);
-      const trimmed = parsed.csvText.trim().slice(0, 3500);
-      const composed = `Analisis berkas ${parsed.sourceFormat.toUpperCase()} penjualan harian berikut (${parsed.fileName}), cek SKU mana yang stoknya menjadi kritis, sesuaikan dengan batas aman kas, lalu siapkan draf PO:\n\`\`\`csv\n${trimmed}\n\`\`\``;
-      setPromptInput(composed);
+      const shortPrompt = `Analisis berkas ${parsed.sourceFormat.toUpperCase()} rekap penjualan harian (${parsed.fileName}), cek SKU kritis, sesuaikan ruang kas aman, lalu siapkan draf PO.`;
+      setPromptInput(shortPrompt);
       e.target.value = "";
-      await handleRunAgent(composed);
+      await handleRunAgent(shortPrompt, {
+        intent: "RESTOCK",
+        csvContent: parsed.csvText,
+        csvFileName: parsed.fileName,
+      });
     } catch (err) {
       setErrorMessage(
         err instanceof Error
@@ -393,49 +618,164 @@ export function KasStokWorkspace({
   };
 
   const handleLoadSampleCsv = async () => {
-    const composed = `Analisis berkas CSV rekap pesanan marketplace hari ini, evaluasi dampaknya pada stok kritis dan kas, lalu ajukan draf PO pengadaan:\n\`\`\`csv\n${SAMPLE_DAILY_CSV}\n\`\`\``;
-    setPromptInput(composed);
-    await handleRunAgent(composed);
+    const shortPrompt =
+      "Analisis contoh rekap penjualan harian marketplace hari ini, evaluasi dampaknya pada stok kritis dan ruang kas aman, lalu ajukan draf PO pengadaan.";
+    setPromptInput(shortPrompt);
+    await handleRunAgent(shortPrompt, {
+      intent: "RESTOCK",
+      csvContent: UNIFIED_SAMPLE_DAILY_CSV,
+      csvFileName: "contoh-rekap-harian.csv",
+    });
+  };
+
+  const jakartaDateHyphen = () => {
+    const s = jakartaDateSlug();
+    return `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  };
+
+  const handlePrintPoSafe = (po: PurchaseOrder) => {
+    setPopupBlockedNotice(null);
+    const out = openPrintablePurchaseOrder(po, db.store);
+    if (!out.opened) {
+      setPopupBlockedNotice({
+        message:
+          out.reason ||
+          "Pop-up pratinjau cetak diblokir peramban. Izinkan pop-up lalu coba lagi (tidak mengulang persetujuan).",
+        onRetry: () => handlePrintPoSafe(po),
+      });
+    }
+  };
+
+  const handlePrintReportSafe = (rep: GeneratedReport) => {
+    setPopupBlockedNotice(null);
+    const out = openPrintableBusinessReport(rep, db.store);
+    if (!out.opened) {
+      setPopupBlockedNotice({
+        message:
+          out.reason ||
+          "Pop-up pratinjau cetak diblokir peramban. Izinkan pop-up lalu coba lagi.",
+        onRetry: () => handlePrintReportSafe(rep),
+      });
+    }
+  };
+
+  const jumpToApprovalGate = () => {
+    setActiveTab("COMMAND_CENTER");
+    setTimeout(() => {
+      const el = document.getElementById("hitl-approval-gate");
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => {
+        approvalHeadingRef.current?.focus({ preventScroll: true });
+      }, 220);
+    }, 60);
   };
 
   const handleExportInventoryCsv = () => {
-    const header =
-      "id,sku,nama_produk,kategori,stok_saat_ini,reorder_point,laju_jual_harian,hari_tanpa_jual,hpp_rp,harga_jual_rp,diskon_aktif_persen,status";
-    const rows = db.products.map(
-      (p) =>
-        `${p.id},${p.sku},"${p.name.replace(/"/g, '""')}",${p.category},${p.currentStock},${p.reorderPoint},${p.dailySalesVelocity},${p.daysSinceLastSale},${p.costPriceRp},${p.sellingPriceRp},${p.activeDiscountPercent},${p.status}`
+    const header = [
+      "id",
+      "sku",
+      "nama_produk",
+      "kategori",
+      "stok_saat_ini",
+      "reorder_point",
+      "laju_jual_harian",
+      "hari_tanpa_jual",
+      "hpp_rp",
+      "harga_jual_rp",
+      "diskon_aktif_persen",
+      "status",
+    ]
+      .map(escapeCsvCell)
+      .join(",");
+    const rows = db.products.map((p) =>
+      [
+        p.id,
+        p.sku,
+        p.name,
+        p.category,
+        p.currentStock,
+        p.reorderPoint,
+        p.dailySalesVelocity,
+        p.daysSinceLastSale,
+        p.costPriceRp,
+        p.sellingPriceRp,
+        p.activeDiscountPercent,
+        p.status,
+      ]
+        .map(escapeCsvCell)
+        .join(",")
     );
     triggerCsvDownload(
-      `kasstok-inventori-${new Date().toISOString().slice(0, 10)}.csv`,
+      `kasstok-inventori-${jakartaDateHyphen()}.csv`,
       [header, ...rows].join("\n")
     );
   };
 
   const handleExportCashCsv = () => {
-    const header = "id,waktu,jenis,kategori,nominal_rp,keterangan,referensi";
-    const rows = db.transactions.map(
-      (t) =>
-        `${t.id},${t.timestamp},${t.type},"${t.category.replace(/"/g, '""')}",${t.amountRp},"${t.description.replace(/"/g, '""')}",${t.referenceId || ""}`
+    const header = [
+      "id",
+      "waktu",
+      "jenis",
+      "kategori",
+      "nominal_rp",
+      "keterangan",
+      "referensi",
+    ]
+      .map(escapeCsvCell)
+      .join(",");
+    const rows = db.transactions.map((t) =>
+      [
+        t.id,
+        t.timestamp,
+        t.type,
+        t.category,
+        t.type === "OUT" ? -t.amountRp : t.amountRp,
+        t.description,
+        t.referenceId || "",
+      ]
+        .map(escapeCsvCell)
+        .join(",")
     );
     triggerCsvDownload(
-      `kasstok-buku-kas-${new Date().toISOString().slice(0, 10)}.csv`,
+      `kasstok-buku-kas-${jakartaDateHyphen()}.csv`,
       [header, ...rows].join("\n")
     );
   };
 
   const handleExportAuditCsv = () => {
-    const header = "id,waktu,aktor,nama_aktor,tipe_event,ringkasan,detail,badge";
-    const rows = db.auditLogs.map(
-      (l) =>
-        `${l.id},${l.timestamp},${l.actor},"${l.actorLabel.replace(/"/g, '""')}",${l.eventType},"${l.summary.replace(/"/g, '""')}","${l.details.replace(/"/g, '""')}",${l.badge}`
+    const header = [
+      "id",
+      "waktu",
+      "aktor",
+      "nama_aktor",
+      "tipe_event",
+      "ringkasan",
+      "detail",
+      "badge",
+    ]
+      .map(escapeCsvCell)
+      .join(",");
+    const rows = db.auditLogs.map((l) =>
+      [
+        l.id,
+        l.timestamp,
+        l.actor,
+        l.actorLabel,
+        l.eventType,
+        l.summary,
+        l.details,
+        l.badge,
+      ]
+        .map(escapeCsvCell)
+        .join(",")
     );
     triggerCsvDownload(
-      `kasstok-audit-log-${new Date().toISOString().slice(0, 10)}.csv`,
+      `kasstok-audit-log-${jakartaDateHyphen()}.csv`,
       [header, ...rows].join("\n")
     );
   };
 
-  // CRUD handlers
+  // CRUD handlers (return ModalSubmitResult so modals NEVER close/lose inputs on failure)
   const handleAddProduct = async (data: {
     sku: string;
     name: string;
@@ -448,34 +788,46 @@ export function KasStokWorkspace({
     sellingPriceRp: number;
     unit: string;
     supplierId: string;
-  }) => {
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/products", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal menambah produk.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
-      if (
-        out.product.status === "CRITICAL_LOW" ||
-        out.product.status === "LOW"
-      ) {
-        setProactiveLowStockProduct(out.product);
-      } else {
-        setBannerMessage(
-          `Barang baru "${out.product.name}" (${out.product.sku}) berhasil ditambahkan ke gudang.`
-        );
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        const msg = out.error || "Penyimpanan cloud sementara tidak tersedia.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
       }
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat menambah produk."
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal menambah produk.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
+      setBannerMessage(
+        `Barang baru "${out.product.name}" (${out.product.sku}) berhasil ditambahkan ke gudang.`
       );
+      return { ok: true };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat menambah produk.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -484,35 +836,53 @@ export function KasStokWorkspace({
     mode: "RECORD_SALE" | "SET_STOCK" | "RESTOCK_MANUAL";
     quantity: number;
     channel: string;
-  }) => {
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/products", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal memperbarui stok.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
-      if (out.droppedIntoLowStock) {
-        setProactiveLowStockProduct(out.product);
-        setBannerMessage(null);
-      } else {
-        setProactiveLowStockProduct(null);
-        setBannerMessage(
-          data.mode === "RECORD_SALE"
-            ? `Penjualan ${out.product.name} tercatat! Pendapatan +${formatRp(out.saleRevenueRp)} masuk ke Saldo Kas.`
-            : `Stok ${out.product.name} diperbarui menjadi ${out.product.currentStock} ${out.product.unit}.`
-        );
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        const msg = out.error || "Penyimpanan cloud sementara tidak tersedia.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
       }
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat memperbarui stok."
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal memperbarui stok.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
+      if (out.transitionedToWorseStatus && out.product && out.previousStatus) {
+        setProactiveTransitions([
+          { product: out.product, previousStatus: out.previousStatus },
+        ]);
+      }
+      setBannerMessage(
+        data.mode === "RECORD_SALE"
+          ? `Penjualan ${out.product.name} tercatat. Pendapatan +${formatRp(out.saleRevenueRp)} masuk ke Saldo Kas.`
+          : `Stok ${out.product.name} diperbarui menjadi ${out.product.currentStock} ${out.product.unit}.`
       );
+      return { ok: true };
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat memperbarui stok.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -526,27 +896,46 @@ export function KasStokWorkspace({
     costPriceRp: number;
     sellingPriceRp: number;
     unit: string;
-  }) => {
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/products", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal memperbarui detail produk.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        const msg = out.error || "Penyimpanan cloud sementara tidak tersedia.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal memperbarui detail produk.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
       setBannerMessage(
         `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
       );
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat mengedit produk."
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat mengedit produk.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -555,19 +944,29 @@ export function KasStokWorkspace({
     setErrorMessage(null);
     try {
       const res = await fetch(
-        `/api/products?id=${encodeURIComponent(prod.id)}`,
+        `/api/products?id=${encodeURIComponent(prod.id)}&expectedVersion=${liveRuntimeInfo.version}`,
         { method: "DELETE" }
       );
-      const out = await res.json();
-      if (!res.ok) {
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(out.error || "Versi data berubah. Dimuat ulang.");
+        return;
+      }
+      if (!res.ok || !out.db) {
         setErrorMessage(out.error || "Gagal menghapus produk.");
         return;
       }
-      setDb(out.db);
-      setBannerMessage(`Produk "${prod.name}" dihapus dari gudang.`);
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
+      setBannerMessage(
+        out.staleApprovalsCount > 0
+          ? `Produk "${prod.name}" dihapus (${out.staleApprovalsCount} draf tertunda terkait ditandai usang).`
+          : `Produk "${prod.name}" dihapus dari gudang.`
+      );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat menghapus produk."
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat menghapus produk."
       );
     }
   };
@@ -578,27 +977,40 @@ export function KasStokWorkspace({
     email: string;
     leadTimeDays: number;
     paymentTerms: string;
-  }) => {
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/suppliers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal menambah pemasok.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal menambah pemasok.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
       setBannerMessage(
         `Pemasok B2B baru "${out.supplier.name}" (${out.supplier.email}) berhasil ditambahkan.`
       );
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat menambah pemasok."
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat menambah pemasok.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -609,27 +1021,40 @@ export function KasStokWorkspace({
     email: string;
     leadTimeDays: number;
     paymentTerms: string;
-  }) => {
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/suppliers", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal memperbarui data pemasok.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal memperbarui data pemasok.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
       setBannerMessage(
         `Data pemasok "${out.supplier.name}" berhasil diperbarui.`
       );
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat mengedit pemasok."
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat mengedit pemasok.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
@@ -638,19 +1063,29 @@ export function KasStokWorkspace({
     setErrorMessage(null);
     try {
       const res = await fetch(
-        `/api/suppliers?id=${encodeURIComponent(sup.id)}`,
+        `/api/suppliers?id=${encodeURIComponent(sup.id)}&expectedVersion=${liveRuntimeInfo.version}`,
         { method: "DELETE" }
       );
-      const out = await res.json();
-      if (!res.ok) {
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(out.error || "Versi data berubah. Dimuat ulang.");
+        return;
+      }
+      if (!res.ok || !out.db) {
         setErrorMessage(out.error || "Gagal menghapus pemasok.");
         return;
       }
-      setDb(out.db);
-      setBannerMessage(`Mitra pemasok "${sup.name}" berhasil dihapus.`);
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
+      setBannerMessage(
+        out.staleApprovalsCount > 0
+          ? `Mitra pemasok "${sup.name}" dihapus (${out.staleApprovalsCount} draf PO terkait ditandai usang).`
+          : `Mitra pemasok "${sup.name}" berhasil dihapus.`
+      );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat menghapus pemasok."
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat menghapus pemasok."
       );
     }
   };
@@ -660,93 +1095,165 @@ export function KasStokWorkspace({
     category: string;
     amountRp: number;
     description: string;
-  }) => {
+    confirmReserveBreach?: boolean;
+  }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/cashflow", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          ...data,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const out = await res.json();
-      if (!res.ok) {
-        setErrorMessage(out.error || "Gagal mencatat transaksi kas.");
-        return;
+      const out = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        const msg = out.error || "Versi data berubah. Data sesi dimuat ulang.";
+        await syncStateFromServer(msg);
+        return { ok: false, error: msg };
       }
-      setDb(out.db);
+      if (!res.ok || !out.db) {
+        const msg = out.error || "Gagal mencatat transaksi kas.";
+        setErrorMessage(msg);
+        return { ok: false, error: msg };
+      }
+      applyServerSnapshot(out.db, out.version, out.runtimeInfo);
       setBannerMessage(
-        `Transaksi ${data.type === "IN" ? "Kas Masuk" : "Kas Keluar"} senilai ${formatRp(data.amountRp)} berhasil dicatat.`
+        out.reserveWarning
+          ? `Transaksi dicatat. ${out.reserveWarning}`
+          : `Transaksi ${data.type === "IN" ? "Kas Masuk" : "Kas Keluar"} senilai ${formatRp(data.amountRp)} berhasil dicatat.`
       );
+      return { ok: true };
     } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat mencatat kas."
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat mencatat kas.";
+      setErrorMessage(msg);
+      return { ok: false, error: msg };
     }
   };
 
-  const handleResolveApproval = async (
-    payload: {
-      approvalId: string;
-      decision: "APPROVE" | "REJECT";
-      resolutionNote?: string;
-      editedRecipientEmail?: string;
-      editedPoItems?: Array<{ productId: string; quantity: number }>;
-      editedPoNotes?: string;
-      editedDiscounts?: Array<{ productId: string; discountPercent: number }>;
-      editedBroadcastMessage?: string;
-      editedAlertSubject?: string;
-      editedAlertBody?: string;
-    },
-    options?: { triggerAdaptiveReplan?: boolean; rejectedTitle?: string }
-  ) => {
+  const handleResolveApproval = async (payload: ApprovalResolveRequest) => {
     setErrorMessage(null);
     try {
       const res = await fetch("/api/approvals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...payload,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(
+          data.error ||
+            "Keputusan bentrok dengan perubahan terbaru. Data sesi dimuat ulang."
+        );
+        return;
+      }
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        setErrorMessage(
+          data.error ||
+            "Penyimpanan cloud sementara tidak tersedia. Klik Coba Lagi."
+        );
+        return;
+      }
+      if (!res.ok || !data.db) {
         throw new Error(data.error || "Gagal memproses keputusan otorisasi.");
       }
-      setDb(data.db);
 
-      const emailInfo = data.emailDispatch
-        ? ` Email Resend (${
-            data.emailDispatch.mode === "LIVE_RESEND_API"
-              ? data.emailDispatch.sandboxRouted
-                ? "Terkirim Live - Rute Sandbox"
-                : "Terkirim Live"
-              : "Simulasi Preview"
-          }) ke ${data.emailDispatch.to}.`
+      const prevCashBalanceRp = db.store.cashBalanceRp;
+      const prevProductsMap = new Map(
+        db.products.map((p) => [p.id, p.currentStock])
+      );
+      const targetDraft = db.pendingApprovals.find(
+        (a) => a.id === payload.approvalId
+      );
+
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+
+      const dispatch: EmailDispatchRecord | undefined = data.emailDispatch;
+      const emailStatusPhrase = dispatch
+        ? dispatch.dispatchStatus === "ACCEPTED"
+          ? ` Surel diterima penyedia Resend (ID: ${dispatch.resendMessageId || "-"}) via kotak uji server.`
+          : dispatch.dispatchStatus === "SIMULATED"
+            ? " Surel dicatat pada mode simulasi lokal (tidak dikirim ke email nyata)."
+            : dispatch.dispatchStatus === "UNKNOWN"
+              ? " Status pengiriman surel belum pasti (UNKNOWN); Anda dapat mengirim ulang surel saja."
+              : " Surel gagal dikirim (FAILED); Anda dapat mengirim ulang surel saja tanpa debit kedua."
         : "";
 
       if (data.createdPo) {
         setLastCreatedPo(data.createdPo);
+        const stockParts = (data.createdPo.items as PurchaseOrder["items"]).map(
+          (item) => {
+            const before = prevProductsMap.get(item.productId);
+            const afterProd = (data.db as KasStokDatabase).products.find(
+              (p) => p.id === item.productId
+            );
+            return before !== undefined && afterProd
+              ? `${item.sku}: ${before} -> ${afterProd.currentStock}`
+              : `${item.sku} +${item.quantity}`;
+          }
+        );
+        setLastDecisionProof({
+          kind: "PO_APPROVED",
+          timestamp: new Date().toISOString(),
+          approvalId: payload.approvalId,
+          headline: `PO ${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).`,
+          po: data.createdPo,
+          cashBeforeRp: prevCashBalanceRp,
+          cashAfterRp: data.db.store.cashBalanceRp,
+          stockSummary: stockParts.join(", "),
+          emailDispatch: dispatch,
+        });
+
+        const failedEmail =
+          dispatch?.dispatchStatus === "FAILED" ||
+          dispatch?.dispatchStatus === "UNKNOWN";
         setBannerMessage(
-          `Dokumen ${data.createdPo.poNumber} disetujui & stok diperbarui!${emailInfo}`
+          failedEmail
+            ? `PO ${data.createdPo.poNumber} disetujui, email ${dispatch?.dispatchStatus === "UNKNOWN" ? "status tidak pasti" : "gagal"} (stok disimulasikan diterima; gunakan tombol Kirim Ulang Email Saja).`
+            : `PO ${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).${emailStatusPhrase}`
         );
       } else if (payload.decision === "APPROVE") {
         setLastCreatedPo(null);
-        setBannerMessage(`Keputusan disetujui dan dieksekusi!${emailInfo}`);
+        setLastDecisionProof({
+          kind:
+            targetDraft?.actionType === "APPLY_DEADSTOCK_DISCOUNT"
+              ? "PROMO_APPROVED"
+              : "ALERT_APPROVED",
+          timestamp: new Date().toISOString(),
+          approvalId: payload.approvalId,
+          headline:
+            targetDraft?.actionType === "APPLY_DEADSTOCK_DISCOUNT"
+              ? "Promo diskon stok mengendap disetujui dan diterapkan di etalase."
+              : "Peringatan stok menipis disetujui.",
+          cashBeforeRp: prevCashBalanceRp,
+          cashAfterRp: data.db.store.cashBalanceRp,
+          stockSummary: "Stok tidak berubah",
+          emailDispatch: dispatch,
+        });
+        setBannerMessage(`Keputusan disetujui dan dieksekusi.${emailStatusPhrase}`);
       } else {
         setLastCreatedPo(null);
-        if (options?.triggerAdaptiveReplan) {
-          const feedbackReason =
-            payload.resolutionNote?.trim() ||
-            "Tekan anggaran belanja agar lebih konservatif dan aman bagi kas toko.";
-          const cleanPrompt = `Susun ulang rencana yang lebih hemat untuk: ${options.rejectedTitle || "pengadaan stok"} (${feedbackReason})`;
-          setPromptInput(cleanPrompt);
-          await handleRunAgent(cleanPrompt, {
-            isAdaptiveReplan: true,
-            replanReason: feedbackReason,
-          });
-        } else {
-          setBannerMessage(
-            "Usulan ditolak dan keputusan telah dicatat pada Jejak Audit."
-          );
-        }
+        setLastDecisionProof({
+          kind: "REJECTED",
+          timestamp: new Date().toISOString(),
+          approvalId: payload.approvalId,
+          headline:
+            "Usulan ditolak pemilik toko tanpa mengubah saldo kas, stok, harga, atau mengirim email.",
+          cashBeforeRp: prevCashBalanceRp,
+          cashAfterRp: data.db.store.cashBalanceRp,
+          stockSummary: "Stok tidak berubah",
+        });
+        setBannerMessage(
+          "Usulan ditolak dan keputusan telah dicatat pada Riwayat audit demo (tanpa mengubah kas, stok, harga, atau surel)."
+        );
       }
     } catch (err) {
       setErrorMessage(
@@ -755,19 +1262,107 @@ export function KasStokWorkspace({
     }
   };
 
+  const handleReviseApproval = async (req: ApprovalReviseRequest) => {
+    const promptText =
+      req.maxBudgetRp !== undefined
+        ? `Revisi draf pengadaan dengan plafon anggaran Rp${req.maxBudgetRp.toLocaleString("id-ID")}${req.reason ? ` (${req.reason})` : ""}`
+        : req.maxDiscountPercent !== undefined
+          ? `Revisi draf promo cuci gudang menjadi diskon ${req.maxDiscountPercent}%${req.reason ? ` (${req.reason})` : ""}`
+          : req.reason || "Revisi draf pengadaan sesuai catatan pemilik toko";
+
+    setPromptInput(promptText);
+    await handleRunAgent(promptText, {
+      isAdaptiveReplan: true,
+      replanOfApprovalId: req.approvalId,
+      replanReason: req.reason,
+      constraints: {
+        maxBudgetRp: req.maxBudgetRp,
+        maxDiscountPercent: req.maxDiscountPercent,
+        productIds: req.productIds,
+      },
+    });
+  };
+
+  const handleRetryEmailOnly = async (
+    approvalId: string,
+    label: string,
+    isUnknownStatus = false
+  ) => {
+    const confirmed = confirm(
+      isUnknownStatus
+        ? `Status pengiriman surel untuk ${label} sebelumnya tidak pasti (UNKNOWN). Konfirmasi kirim ulang surel saja (tanpa debit kas atau penambahan stok kedua)?`
+        : `Kirim ulang surel saja untuk ${label}? Tidak ada debit kas kedua atau perubahan stok.`
+    );
+    if (!confirmed) return;
+
+    setErrorMessage(null);
+    setRetryingEmailId(approvalId);
+    try {
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          operation: "RETRY_EMAIL",
+          approvalId,
+          confirmed: true,
+          expectedVersion: liveRuntimeInfo.version,
+          acknowledgeUnknownOutside24h: isUnknownStatus,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(
+          data.error || "Status surel telah berubah. Data dimuat ulang."
+        );
+        return;
+      }
+      if (!res.ok || !data.db) {
+        throw new Error(data.error || "Gagal mengirim ulang surel.");
+      }
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+      const st = data.emailDispatch?.dispatchStatus;
+      setBannerMessage(
+        st === "ACCEPTED"
+          ? `Surel untuk ${label} diterima penyedia Resend (ID: ${data.emailDispatch?.resendMessageId || "-"}) tanpa debit ganda.`
+          : st === "SIMULATED"
+            ? `Pengiriman ulang surel untuk ${label} tercatat pada mode simulasi lokal.`
+            : `Pengiriman ulang surel untuk ${label} menghasilkan status ${st || "FAILED"}: ${data.emailDispatch?.errorDetail || "periksa konfigurasi Resend."}`
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Gagal mengirim ulang surel."
+      );
+    } finally {
+      setRetryingEmailId(null);
+    }
+  };
+
   const handleClearPendingQueue = async () => {
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/approvals", { method: "DELETE" });
-      if (!res.ok) {
-        throw new Error("Gagal membersihkan antrean draf.");
+      const res = await fetch("/api/approvals", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reason: "Antrean draf dibatalkan pemilik toko sebelum komit.",
+          expectedVersion: liveRuntimeInfo.version,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(data.error || "Versi data berubah. Dimuat ulang.");
+        return;
       }
-      const data = await res.json();
-      setDb(data.db);
-      setBannerMessage("Antrean draf persetujuan telah dibersihkan.");
+      if (!res.ok || !data.db) {
+        throw new Error(data.error || "Gagal membatalkan antrean draf.");
+      }
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+      setBannerMessage(
+        "Antrean draf dibatalkan dengan jejak audit (tanpa mengubah kas, stok, harga, atau surel)."
+      );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Gagal membersihkan antrean."
+        err instanceof Error ? err.message : "Gagal membatalkan antrean."
       );
     }
   };
@@ -784,18 +1379,22 @@ export function KasStokWorkspace({
           maxAutoSpendRp,
           minSafeCashReserveRp,
           maxAutoDiscountPercent,
-          requireApprovalForExternalWebhook: requireWebhookApproval,
+          requireApprovalForExternalWebhook: true,
           alertRecipientEmail,
+          expectedVersion: liveRuntimeInfo.version,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(data.error || "Versi data berubah. Dimuat ulang.");
+        return;
+      }
+      if (!res.ok || !data.db) {
         throw new Error(data.error || "Gagal menyimpan kebijakan.");
       }
-      setDb(data.db);
-      setTestEmailTarget(data.guardrails.alertRecipientEmail);
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
       setBannerMessage(
-        "Kebijakan Batas Kendali & Email Notifikasi Resend berhasil disimpan."
+        "Kebijakan Batas Kendali & Email Tampilan Sintetis berhasil disimpan."
       );
     } catch (err) {
       setErrorMessage(
@@ -807,35 +1406,49 @@ export function KasStokWorkspace({
   };
 
   const handleTestResendEmail = async () => {
+    const okConfirm = confirm(
+      `Konfirmasi kirim surel diagnostik uji Resend (tampilan: ${testEmailTarget})? Pengiriman fisik hanya diarahkan ke kotak uji server atau mode simulasi.`
+    );
+    if (!okConfirm) return;
+
     setIsTestingEmail(true);
     setErrorMessage(null);
     try {
       const res = await fetch("/api/email-test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ toEmail: testEmailTarget }),
+        body: JSON.stringify({ toEmail: testEmailTarget, confirmed: true }),
       });
-      const data = await res.json();
-      setDb(data.db);
-      if (data.dispatch?.delivered) {
-        const msgIdInfo = data.dispatch.resendMessageId
-          ? ` (ID: ${data.dispatch.resendMessageId})`
-          : "";
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        setErrorMessage(data.error || "Penyimpanan cloud sementara tidak tersedia.");
+        return;
+      }
+      if (!res.ok || !data.db) {
+        throw new Error(data.error || "Gagal menjalankan uji surel Resend.");
+      }
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+
+      const st = data.dispatch?.dispatchStatus;
+      if (st === "ACCEPTED") {
         setBannerMessage(
-          data.dispatch.mode === "LIVE_RESEND_API"
-            ? data.dispatch.sandboxRouted
-              ? `Email HTML peringatan stok berhasil diproses LIVE via Resend${msgIdInfo} untuk "${data.dispatch.to}" melalui rute sandbox aman (pengirim onboarding@resend.dev otomatis mengarahkan ke kotak masuk pemilik akun Resend tanpa domain kustom).`
-              : `Email HTML peringatan stok berhasil dikirim LIVE via Resend${msgIdInfo} ke ${data.dispatch.to}!`
-            : `Email uji dicatat pada Simulator Preview (${data.dispatch.to}). Tambahkan RESEND_API_KEY di .env.local untuk kirim ke inbox nyata.`
+          `Surel diagnostik diterima penyedia Resend (ACCEPTED, ID: ${data.dispatch.resendMessageId || "-"}) menuju kotak uji terkendali server (tampilan: ${data.dispatch.to}).`
+        );
+      } else if (st === "SIMULATED") {
+        setBannerMessage(
+          `Uji surel dicatat pada Mode Simulasi Lokal (SIMULATED, tampilan: ${data.dispatch.to}). Tetapkan RESEND_API_KEY dan RESEND_TEST_TO_EMAIL di server untuk pengiriman uji nyata.`
         );
       } else {
         setErrorMessage(
-          data.dispatch?.errorDetail || "Gagal mengirim email via Resend."
+          `Uji surel berstatus ${st || "FAILED"}: ${data.dispatch?.errorDetail || "Pengiriman tidak berhasil."}`
         );
       }
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : "Gagal menghubungi server saat tes Resend."
+        err instanceof Error
+          ? err.message
+          : "Gagal menghubungi server saat tes Resend."
       );
     } finally {
       setIsTestingEmail(false);
@@ -849,17 +1462,24 @@ export function KasStokWorkspace({
       const res = await fetch("/api/reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reportType }),
+        body: JSON.stringify({
+          reportType,
+          expectedVersion: liveRuntimeInfo.version,
+        }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        await syncStateFromServer(data.error || "Versi data berubah. Dimuat ulang.");
+        return;
+      }
       if (!res.ok || !data.report || !data.db) {
         throw new Error(data.error || "Gagal menyusun dokumen laporan.");
       }
-      setDb(data.db);
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
       setLastCreatedPo(null);
       setLastGeneratedReport(data.report);
       setBannerMessage(
-        `Dokumen "${data.report.title}" (${data.report.rows.length} baris) selesai disusun dan siap diunduh dalam format PDF, Excel (.xlsx), atau Word (.docx).`
+        `Dokumen "${data.report.title}" (${data.report.rows.length} baris) selesai disusun dan siap diunduh.`
       );
     } catch (err) {
       setErrorMessage(
@@ -871,33 +1491,42 @@ export function KasStokWorkspace({
   };
 
   const handleResetDemo = async () => {
+    const opId = ++activeOpIdRef.current;
     setIsResetting(true);
+    setIsRunningAgent(false);
     setErrorMessage(null);
     try {
       const res = await fetch("/api/reset", { method: "POST" });
-      const data = await res.json();
-      setDb(data.db);
+      const data = await res.json().catch(() => ({}));
+      if (opId !== activeOpIdRef.current) return;
+      if (res.status === 503) {
+        setIsServiceUnavailable(true);
+        setErrorMessage(data.error || "Penyimpanan cloud sementara tidak tersedia.");
+        return;
+      }
+      if (!res.ok || !data.db) {
+        throw new Error(data.error || "Gagal mereset data simulasi sesi.");
+      }
+      applyServerSnapshot(data.db, data.version, data.runtimeInfo);
+      setPromptInput(QUICK_SCENARIOS[0].prompt);
       setLatestRun(null);
       setLastCreatedPo(null);
       setLastGeneratedReport(null);
-      setProactiveLowStockProduct(null);
-      setMaxAutoSpendRp(data.db.guardrails.maxAutoSpendRp);
-      setMinSafeCashReserveRp(data.db.guardrails.minSafeCashReserveRp);
-      setMaxAutoDiscountPercent(data.db.guardrails.maxAutoDiscountPercent);
-      setRequireWebhookApproval(
-        data.db.guardrails.requireApprovalForExternalWebhook
-      );
-      setAlertRecipientEmail(data.db.guardrails.alertRecipientEmail);
-      setTestEmailTarget(data.db.guardrails.alertRecipientEmail);
+      setLastDecisionProof(null);
+      setPopupBlockedNotice(null);
+      setProactiveTransitions([]);
       setBannerMessage(
-        "Data simulasi toko dikembalikan ke kondisi awal (Kas Rp8.450.000, 13 SKU)."
+        "Data simulasi sesi ini dikembalikan ke kondisi awal (Kas Rp8.450.000, 13 SKU)."
       );
     } catch (err) {
+      if (opId !== activeOpIdRef.current) return;
       setErrorMessage(
         err instanceof Error ? err.message : "Gagal mereset data simulasi."
       );
     } finally {
-      setIsResetting(false);
+      if (opId === activeOpIdRef.current) {
+        setIsResetting(false);
+      }
     }
   };
 
@@ -940,29 +1569,29 @@ export function KasStokWorkspace({
 
   const pageMeta: Record<ActiveTab, { title: string; subtitle: string }> = {
     COMMAND_CENTER: {
-      title: "Ringkasan Operasional & Agen AI",
+      title: "Ringkasan & Agen AI",
       subtitle:
-        "Kendalikan kas, stok kritis, pengiriman Email Resend, dan otorisasi Human-in-the-Loop dari satu layar.",
+        "Pantau stok menipis, ruang belanja aman, dan otorisasi keputusan dalam satu layar.",
     },
     CASHFLOW: {
       title: "Buku Kas & Rekap Harian",
       subtitle:
-        "Unggah Excel (.xlsx) atau CSV harian, hitung laba kotor, dan kelola mutasi kas.",
+        "Hitung rekap Excel/CSV, laba kotor, dan kelola mutasi kas toko.",
     },
     INVENTORY: {
-      title: "Gudang & Etalase Katalog",
+      title: "Gudang & Etalase SKU",
       subtitle:
-        "Kelola katalog SKU, catat penjualan harian, dan pratinjau etalase toko.",
+        "Kelola stok barang, catat penjualan, dan tinjau etalase diskon aktif.",
     },
     PROCUREMENT: {
-      title: "Pengadaan PO, Pemasok & Log Email",
+      title: "Pengadaan PO & Log Surel",
       subtitle:
-        "Kelola mitra pemasok B2B, cetak PDF Purchase Order, dan pantau email keluar Resend API.",
+        "Kelola pemasok B2B, cetak PDF Purchase Order, dan pantau status surel.",
     },
     GUARDRAILS: {
-      title: "Batas Kendali, Integrasi API & Audit",
+      title: "Batas Kendali & Audit",
       subtitle:
-        "Atur ambang batas otonomi agen, alamat email notifikasi Resend, uji pengiriman, dan jejak audit.",
+        "Atur batas kebijakan agen, uji surel Resend, dan tinjau riwayat audit demo.",
     },
   };
 
@@ -1151,37 +1780,54 @@ export function KasStokWorkspace({
       {/* Clean Footer Telemetry */}
       <div className="border-t border-slate-100 bg-slate-50/70 p-4">
         <div className="space-y-1.5 text-[11px] text-slate-500">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>Gemini AI</span>
             <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  runtimeInfo.geminiConfigured ? "bg-emerald-500" : "bg-amber-400"
+                  liveRuntimeInfo.geminiConfigured
+                    ? "bg-emerald-500"
+                    : "bg-amber-400"
                 }`}
               />
-              {runtimeInfo.geminiConfigured ? runtimeInfo.geminiModel : "Lokal"}
+              {liveRuntimeInfo.geminiConfigured
+                ? liveRuntimeInfo.geminiModel
+                : "Lokal"}
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>Email Resend</span>
             <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  runtimeInfo.resendConfigured ? "bg-emerald-500" : "bg-amber-400"
+                  liveRuntimeInfo.resendConfigured
+                    ? "bg-emerald-500"
+                    : "bg-amber-400"
                 }`}
               />
-              {runtimeInfo.resendConfigured ? "Live API" : "Preview"}
+              {liveRuntimeInfo.resendConfigured ? "Kotak Uji Server" : "Simulasi"}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span>Basis Data</span>
-            <span className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700">
+          <div className="flex items-center justify-between gap-2">
+            <span>Penyimpanan</span>
+            <span
+              title={liveRuntimeInfo.storageLabel}
+              className="flex items-center gap-1.5 font-mono text-[10.5px] font-semibold text-slate-700"
+            >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  runtimeInfo.supabaseConfigured ? "bg-emerald-500" : "bg-blue-500"
+                  liveRuntimeInfo.storageMode === "SUPABASE_CLOUD"
+                    ? "bg-emerald-500"
+                    : liveRuntimeInfo.storageMode === "VERCEL_EPHEMERAL_TMP"
+                      ? "bg-amber-500"
+                      : "bg-blue-500"
                 }`}
               />
-              {runtimeInfo.supabaseConfigured ? "Supabase" : "Lokal JSON"}
+              {liveRuntimeInfo.storageMode === "SUPABASE_CLOUD"
+                ? "Supabase"
+                : liveRuntimeInfo.storageMode === "VERCEL_EPHEMERAL_TMP"
+                  ? "Sementara /tmp"
+                  : "Lokal Sesi"}
             </span>
           </div>
         </div>
@@ -1205,7 +1851,7 @@ export function KasStokWorkspace({
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#EEF2F7] lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-[#F4F7FB] text-[#0F172A] lg:flex-row">
       {/* Modals */}
       {showQuickSale && (
         <QuickSaleModal
@@ -1250,35 +1896,37 @@ export function KasStokWorkspace({
       )}
       {showAddCash && (
         <AddCashModal
+          cashBalanceRp={db.store.cashBalanceRp}
+          minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
           onClose={() => setShowAddCash(false)}
           onSubmit={handleAddCash}
         />
       )}
 
-      {/* Mobile Sticky Top Header Bar */}
-      <div className="sticky top-0 z-30 flex items-center justify-between border-b border-slate-300/80 bg-white/95 px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.05)] backdrop-blur-md lg:hidden">
-        <div className="flex items-center gap-2.5">
+      {/* Mobile Sticky Top Header Bar (Includes dedicated accessible AI chat trigger so nothing overlaps bottom buttons) */}
+      <div className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-[#D7E0EB] bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] lg:hidden">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setMobileNavOpen(true)}
             aria-label="Buka menu navigasi"
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50 active:scale-95"
+            className="relative flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-[#D7E0EB] bg-white text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <Menu className="h-5 w-5" />
+            <Menu className="h-5 w-5" aria-hidden="true" />
             {pendingApprovals.length > 0 && (
-              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-extrabold text-white">
+              <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#92400E] px-1 font-mono text-[10px] font-bold text-white">
                 {pendingApprovals.length}
               </span>
             )}
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <BrandMark />
             <div className="min-w-0 leading-tight">
-              <div className="text-sm font-extrabold tracking-tight text-slate-900">
-                Kas<span className="text-blue-600">Stok</span>
+              <div className="text-sm font-bold tracking-tight text-[#0F172A]">
+                Kas<span className="text-[#1D4ED8]">Stok</span>
               </div>
-              <div className="max-w-[125px] truncate text-[10px] font-medium text-slate-500">
-                {pageMeta[activeTab].title}
+              <div className="truncate text-xs text-[#475569]">
+                Toko Berkah
               </div>
             </div>
           </div>
@@ -1288,49 +1936,59 @@ export function KasStokWorkspace({
           <button
             type="button"
             onClick={() => setShowQuickSale(true)}
-            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-bold text-white shadow-2xs active:scale-95"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[#D7E0EB] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <ShoppingBag className="h-3.5 w-3.5" />
+            <ShoppingBag className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
             <span>Jual</span>
           </button>
           <button
             type="button"
             onClick={() => setShowAddCash(true)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 active:scale-95"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[#D7E0EB] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
           >
-            <Wallet className="h-3.5 w-3.5 text-blue-600" />
+            <Wallet className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
             <span>Kas</span>
+          </button>
+          <button
+            type="button"
+            ref={chatTriggerRef}
+            onClick={() => setChatOpen(true)}
+            aria-label="Buka panel chat KasStok AI"
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl bg-[#0F172A] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#1D4ED8]"
+          >
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>AI</span>
           </button>
         </div>
       </div>
 
-      {/* Mobile Slide-Out Navigation Drawer (CorpCenter-inspired clean drawer) */}
+      {/* Mobile Slide-Out Navigation Drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div
             onClick={() => setMobileNavOpen(false)}
-            className="fixed inset-0 bg-slate-950/45 backdrop-blur-[2px] transition-opacity"
+            className="fixed inset-0 bg-slate-950/45"
           />
-          <aside className="relative z-10 flex h-full w-[280px] max-w-[85vw] flex-col bg-white shadow-2xl">
+          <aside className="relative z-10 flex h-full w-[272px] max-w-[85vw] flex-col bg-white shadow-2xl">
             {renderSidebarInner(true)}
           </aside>
         </div>
       )}
 
-      {/* Persistent Desktop Light Sidebar */}
-      <aside className="hidden shrink-0 border-r border-slate-300/80 bg-white shadow-[1px_0_4px_rgba(15,23,42,0.03)] lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col">
+      {/* Persistent Desktop Sidebar (232px width in 1280-1440px range) */}
+      <aside className="hidden shrink-0 border-r border-[#D7E0EB] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-[232px] lg:flex-col">
         {renderSidebarInner(false)}
       </aside>
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="hidden border-b border-slate-300/80 bg-white px-6 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] lg:block xl:px-8">
+        <header className="hidden border-b border-[#D7E0EB] bg-white px-5 py-3.5 lg:block xl:px-6">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-900">
+              <h1 className="text-[22px] font-bold leading-tight tracking-tight text-[#0F172A] xl:text-[24px]">
                 {pageMeta[activeTab].title}
               </h1>
-              <p className="mt-0.5 truncate text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-[#475569]">
                 {pageMeta[activeTab].subtitle}
               </p>
             </div>
@@ -1339,35 +1997,54 @@ export function KasStokWorkspace({
               <button
                 type="button"
                 onClick={() => setShowQuickSale(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
+                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ${
+                  activeTab === "COMMAND_CENTER"
+                    ? "border border-[#D7E0EB] bg-white text-[#0F172A] hover:bg-[#F4F7FB]"
+                    : "bg-[#1D4ED8] font-bold text-white hover:bg-[#1E40AF]"
+                }`}
               >
-                <ShoppingBag className="h-3.5 w-3.5" />
-                Catat Penjualan
+                <ShoppingBag
+                  className={`h-3.5 w-3.5 ${
+                    activeTab === "COMMAND_CENTER" ? "text-[#1D4ED8]" : "text-white"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Catat Penjualan</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowAddProduct(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/40"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#D7E0EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
               >
-                <Plus className="h-3.5 w-3.5 text-blue-600" />
-                Barang Baru
+                <Plus className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                <span>Barang Baru</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowAddCash(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-2xs transition hover:border-blue-300 hover:bg-blue-50/40"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#D7E0EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
               >
-                <Wallet className="h-3.5 w-3.5 text-blue-600" />
-                Catat Kas
+                <Wallet className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+                <span>Catat Kas</span>
               </button>
 
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5">
-                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[10px] font-bold text-white">
+              <button
+                type="button"
+                onClick={() => setChatOpen(true)}
+                aria-label="Buka panel chat KasStok AI"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F172A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1D4ED8]"
+              >
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Tanya AI</span>
+              </button>
+
+              <div className="hidden items-center gap-2 rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] px-2.5 py-1.5 xl:flex">
+                <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#1D4ED8] text-xs font-bold text-white">
                   KT
                 </div>
-                <span className="text-xs font-bold text-slate-800">
+                <span className="text-xs font-semibold text-[#0F172A]">
                   {db.store.ownerName}
                 </span>
               </div>
@@ -1375,838 +2052,742 @@ export function KasStokWorkspace({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-4 pb-28 sm:px-6 lg:px-8 lg:py-6 lg:pb-28">
-          {/* Mobile Section Title */}
-          <div className="mb-4 lg:hidden">
-            <h1 className="text-base font-extrabold tracking-tight text-slate-900">
+        <main className="mx-auto w-full max-w-6xl flex-1 p-4 pb-10 sm:p-5 lg:p-6">
+          {/* Mobile Page Heading (Compact so CTA stays inside first viewport on 390x844) */}
+          <div className="mb-3 lg:hidden">
+            <h1 className="text-[22px] font-bold leading-tight tracking-tight text-[#0F172A]">
               {pageMeta[activeTab].title}
             </h1>
-            <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+            <p className="mt-0.5 text-xs leading-relaxed text-[#475569]">
               {pageMeta[activeTab].subtitle}
             </p>
           </div>
-          {/* PROACTIVE LOW-STOCK AGENT ALERT BANNER */}
-          {proactiveLowStockProduct && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 shadow-xs">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                <div className="text-xs text-amber-950">
-                  <div className="font-bold">
-                    Deteksi Proaktif: Stok &ldquo;{proactiveLowStockProduct.name}&rdquo; Menipis!
-                  </div>
-                  <div className="mt-0.5 text-amber-900/90">
-                    Tersisa{" "}
-                    <strong className="font-bold tabular-nums">
-                      {proactiveLowStockProduct.currentStock}{" "}
-                      {proactiveLowStockProduct.unit}
-                    </strong>{" "}
-                    (di bawah batas minimal {proactiveLowStockProduct.reorderPoint}).
-                    Biarkan Agen AI menyiapkan draf PO &amp; mengirim peringatan ke Email Resend?
+
+          {/* Live Status Region for Announcements */}
+          <div aria-live="polite" className="space-y-3">
+            {/* PROACTIVE TRANSITION BANNER (Read-Only Suggestion) */}
+            {proactiveTransitions.length > 0 && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-[#92400E]">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <div className="font-bold text-[#0F172A]">
+                      Perubahan kesehatan stok ({proactiveTransitions.length}{" "}
+                      SKU menurun)
+                    </div>
+                    <div className="mt-0.5 tabular-nums">
+                      {proactiveTransitions
+                        .map(
+                          (t) =>
+                            `${t.product.sku} (${t.previousStatus} -> ${t.product.status}, sisa ${t.product.currentStock}/${t.product.reorderPoint})`
+                        )
+                        .join(" | ")}{" "}
+                      &bull; Ruang belanja aman:{" "}
+                      <strong>{formatRp(safeSpendableRp)}</strong>.
+                    </div>
                   </div>
                 </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isRunningAgent}
-                  onClick={() => {
-                    const p = `Stok ${proactiveLowStockProduct.name} (${proactiveLowStockProduct.sku}) baru saja turun menjadi ${proactiveLowStockProduct.currentStock} ${proactiveLowStockProduct.unit}. Audit stok kritis sekarang, bandingkan pemasok, dan siapkan draf PO untuk dikirim ke email pemasok.`;
-                    setPromptInput(p);
-                    handleRunAgent(p);
-                  }}
-                  className="rounded-xl bg-blue-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700"
-                >
-                  Agen Siapkan PO + Email
-                </button>
-                <button
-                  type="button"
-                  disabled={isRunningAgent}
-                  onClick={() => {
-                    const p = `Stok ${proactiveLowStockProduct.name} menipis menjadi ${proactiveLowStockProduct.currentStock}. Siapkan pengiriman email peringatan stok menipis via Resend ke pemilik toko sekarang.`;
-                    setPromptInput(p);
-                    handleRunAgent(p);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 hover:bg-amber-100"
-                >
-                  <Mail className="h-3.5 w-3.5" />
-                  Kirim Email Peringatan (Resend)
-                </button>
-              </div>
-            </div>
-          )}
-
-          {errorMessage && (
-            <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-900 shadow-2xs">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          {bannerMessage && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-950 shadow-2xs">
-              <div className="flex items-center gap-2.5">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-blue-600" />
-                <span>{bannerMessage}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {lastCreatedPo && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      openPrintablePurchaseOrder(lastCreatedPo, db.store)
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+                    onClick={() => {
+                      const skus = proactiveTransitions
+                        .map((t) => t.product.sku)
+                        .join(", ");
+                      const draftPrompt = `Simulasikan rencana restock aman kas untuk SKU terdampak (${skus}) dengan memperhitungkan MOQ pemasok dan cadangan kas minimum.`;
+                      setPromptInput(draftPrompt);
+                      setActiveTab("COMMAND_CENTER");
+                      setProactiveTransitions([]);
+                      setBannerMessage(
+                        `Instruksi tinjauan rencana untuk ${skus} telah disiapkan. Klik "Tinjau rencana stok" atau "Jalankan Agen AI" bila siap diproses.`
+                      );
+                    }}
+                    className="min-h-[38px] rounded-xl bg-[#1D4ED8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1E40AF]"
                   >
-                    <FileText className="h-3.5 w-3.5" />
-                    Cetak PDF {lastCreatedPo.poNumber}
+                    Tinjau rencana
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProactiveTransitions([])}
+                    className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#92400E] hover:bg-amber-100"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {errorMessage && (
+              <div
+                role="alert"
+                className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-[#B91C1C]"
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="break-words">{errorMessage}</span>
+                </div>
+                {(isServiceUnavailable || errorMessage.includes("Muat ulang")) && (
+                  <button
+                    type="button"
+                    disabled={isSyncingState}
+                    onClick={() => void syncStateFromServer()}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#B91C1C] px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-800 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isSyncingState ? "animate-spin" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span>Coba Lagi</span>
                   </button>
                 )}
-                {lastGeneratedReport && (
-                  <>
+              </div>
+            )}
+
+            {bannerMessage && (
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-[#EFF6FF] px-4 py-3 text-xs font-medium text-[#0F172A]">
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[#047857]" aria-hidden="true" />
+                  <span className="break-words">{bannerMessage}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {lastCreatedPo && (
                     <button
                       type="button"
-                      onClick={() =>
-                        openPrintableBusinessReport(lastGeneratedReport, db.store)
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+                      onClick={() => handlePrintPoSafe(lastCreatedPo)}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1E40AF]"
                     >
-                      <Printer className="h-3.5 w-3.5" />
-                      PDF
+                      <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Cetak PDF {lastCreatedPo.poNumber}</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={exportingOfficeKey !== null}
-                      onClick={() =>
-                        handleExportOfficeReport(lastGeneratedReport, "xlsx")
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                    >
-                      <FileSpreadsheet className="h-3.5 w-3.5" />
-                      Excel (.xlsx)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={exportingOfficeKey !== null}
-                      onClick={() =>
-                        handleExportOfficeReport(lastGeneratedReport, "docx")
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                    >
-                      <FileText className="h-3.5 w-3.5" />
-                      Word (.docx)
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* KPI Metric Strip (Shown cleanly on Ringkasan & Agen AI) */}
-          {activeTab === "COMMAND_CENTER" && (
-            <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-              <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                    Saldo Kas Aktif
-                  </span>
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                    <Wallet className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-                <div className="mt-2 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                  {formatRp(db.store.cashBalanceRp)}
-                </div>
-                <div className="mt-2.5">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className="h-full rounded-full bg-blue-600"
-                      style={{ width: `${reserveRatioPercent}%` }}
-                    />
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-slate-500 tabular-nums sm:text-[11px]">
-                    <span>Min {formatRp(db.guardrails.minSafeCashReserveRp)}</span>
-                    <span className="font-semibold text-blue-700">
-                      Bebas {formatRp(safeSpendableRp)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                    Order &amp; Pembeli
-                  </span>
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                    <ShoppingBag className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-                <div className="mt-2 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                  {totalOrdersCount}{" "}
-                  <span className="text-xs font-semibold text-slate-400 sm:text-sm">
-                    Order
-                  </span>
-                </div>
-                <div className="mt-2 text-[11px] leading-snug text-slate-600 tabular-nums sm:text-xs">
-                  <strong className="text-indigo-700">
-                    {uniqueBuyersCount} pembeli unik
-                  </strong>{" "}
-                  &bull; {formatRp(totalOrdersRevenueRp)}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                    Perlu Restock
-                  </span>
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
-                    <Boxes className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-                <div className="mt-2 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                  {criticalAndLowProducts.length}{" "}
-                  <span className="text-xs font-semibold text-slate-400 sm:text-sm">
-                    SKU
-                  </span>
-                </div>
-                <div className="mt-2 text-[11px] leading-snug text-slate-600 tabular-nums sm:text-xs">
-                  <strong className="text-rose-600">
-                    {
-                      db.products.filter((p) => p.status === "CRITICAL_LOW")
-                        .length
-                    }{" "}
-                    kritis
-                  </strong>{" "}
-                  &bull; {deadStockProducts.length} dead-stock (
-                  {formatRp(deadStockLockedCapitalRp)})
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-                    Otorisasi HITL
-                  </span>
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                      pendingApprovals.length > 0
-                        ? "bg-amber-50 text-amber-600"
-                        : "bg-slate-100 text-slate-500"
-                    }`}
-                  >
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                  </span>
-                </div>
-                <div className="mt-2 text-lg font-extrabold tracking-tight text-slate-900 tabular-nums sm:text-xl xl:text-2xl">
-                  {pendingApprovals.length}{" "}
-                  <span className="text-xs font-semibold text-slate-400 sm:text-sm">
-                    Antrean
-                  </span>
-                </div>
-                <div className="mt-2 text-[11px] leading-snug text-slate-600 tabular-nums sm:text-xs">
-                  <strong className="text-slate-900">
-                    {db.purchaseOrders.length} PO
-                  </strong>{" "}
-                  &bull;{" "}
-                  <strong className="text-slate-900">
-                    {db.emailDispatches.length} Email
-                  </strong>{" "}
-                  &bull; 12 Tools
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* TAB 1: COMMAND CENTER & HITL GATE */}
-          {activeTab === "COMMAND_CENTER" && (
-            <div className="mt-6 grid grid-cols-1 gap-6 xl:grid-cols-12">
-              <div className="space-y-5 xl:col-span-7">
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-sm font-bold text-slate-900">
-                          Agen AI Operasional KasStok
-                        </h2>
-                        <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-700">
-                          {runtimeInfo.geminiConfigured
-                            ? `Google Gemini (${runtimeInfo.geminiModel})`
-                            : "Mode Simulasi Lokal - Siap API Google AI Studio"}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        Ketik instruksi bisnis, minta dokumen laporan PDF/Excel/Word,
-                        atau unggah Excel (.xlsx) / CSV - agen mengeksekusi 12 tools otonom.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        ref={fileInputRef}
-                        type="file"
-                        accept=".xlsx,.csv,.txt"
-                        onChange={handleCsvFileUpload}
-                        className="hidden"
-                      />
+                  )}
+                  {lastGeneratedReport && (
+                    <>
                       <button
                         type="button"
-                        disabled={isRunningAgent}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                        onClick={() => handlePrintReportSafe(lastGeneratedReport)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1E40AF]"
                       >
-                        <Upload className="h-3.5 w-3.5 text-slate-500" />
-                        Unggah Excel/CSV
+                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>PDF</span>
                       </button>
-                      <button
-                        type="button"
-                        disabled={isRunningAgent}
-                        onClick={handleLoadSampleCsv}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 transition hover:bg-blue-100 disabled:opacity-50"
-                      >
-                        <FileSpreadsheet className="h-3.5 w-3.5" />
-                        Contoh CSV
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:p-5">
-                    {/* Quick Scenarios */}
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      {QUICK_SCENARIOS.map((sc, i) => (
-                        <button
-                          key={i}
-                          type="button"
-                          disabled={isRunningAgent}
-                          onClick={() => {
-                            setPromptInput(sc.prompt);
-                            handleRunAgent(sc.prompt);
-                          }}
-                          className="group rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5 text-left transition hover:border-blue-400 hover:bg-blue-50/40 disabled:opacity-50"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800 group-hover:text-blue-700">
-                            <span>{sc.title}</span>
-                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-slate-400 group-hover:text-blue-600" />
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-slate-500">
-                            {sc.hint}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Prompt Input */}
-                    <div className="mt-4 overflow-hidden rounded-xl border border-slate-300 bg-white focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-600/15">
-                      <textarea
-                        rows={3}
-                        value={promptInput}
-                        onChange={(e) => setPromptInput(e.target.value)}
-                        placeholder="Contoh: Berapa orang yang sudah order? Atau buatkan dokumen laporan penjualan, stok barang, dan pemesanan PO..."
-                        className="w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none"
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2">
-                        <span className="text-[11px] text-slate-500">
-                          12 Tools: Gudang, Kas, Order, PDF/Excel/Word, PO &amp; Resend
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {promptInput.trim().length > 0 && (
-                            <button
-                              type="button"
-                              disabled={isRunningAgent}
-                              onClick={() => setPromptInput("")}
-                              className="rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-40"
-                            >
-                              Bersihkan
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={isRunningAgent || !promptInput.trim()}
-                            onClick={() => handleRunAgent()}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
-                          >
-                            <Send className="h-3.5 w-3.5" />
-                            {isRunningAgent
-                              ? "Agen Bekerja..."
-                              : "Jalankan Agen AI"}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {db.agentRuns.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-300/75 bg-white px-3.5 py-2.5 text-[11px] shadow-2xs">
-                    <span className="font-semibold text-slate-500">
-                      Riwayat Sesi Agen:
-                    </span>
-                    {db.agentRuns.slice(0, 4).map((r, idx) => (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => setLatestRun(r)}
-                        className={`rounded-lg px-2.5 py-1 font-mono text-[10px] font-semibold transition ${
-                          latestRun?.id === r.id
-                            ? "bg-blue-600 text-white"
-                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                        }`}
-                      >
-                        #{db.agentRuns.length - idx} (
-                        {new Date(r.createdAt).toLocaleTimeString("id-ID", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                        )
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <ExecutionTracePanel
-                  latestRun={latestRun}
-                  isLoading={isRunningAgent}
-                  generatedReports={db.generatedReports}
-                  store={db.store}
-                />
-
-                {/* Pusat Dokumen Laporan Resmi (PDF & CSV) */}
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
-                    <div className="flex items-center gap-2">
-                      <FileText className="h-4 w-4 text-blue-600" />
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">
-                          Pusat Dokumen Laporan Resmi (PDF, Excel &amp; Word)
-                        </h3>
-                        <p className="text-[11px] text-slate-500">
-                          Susun laporan berbentuk dokumen siap cetak PDF, Microsoft
-                          Excel (.xlsx), atau Microsoft Word (.docx) dalam 1 klik.
-                        </p>
-                      </div>
-                    </div>
-                    <span className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10.5px] font-semibold text-slate-600 tabular-nums">
-                      {db.generatedReports.length} tersimpan
-                    </span>
-                  </div>
-
-                  <div className="p-4 sm:p-5">
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      {(
-                        [
-                          [
-                            "SALES_ORDERS",
-                            "Laporan Penjualan & Order",
-                            `${totalOrdersCount} order dari ${uniqueBuyersCount} pembeli unik`,
-                          ],
-                          [
-                            "INVENTORY_STOCK",
-                            "Laporan Stok Barang",
-                            `${db.products.length} SKU (${criticalAndLowProducts.length} perlu restock)`,
-                          ],
-                          [
-                            "PROCUREMENT_PO",
-                            "Laporan Pemesanan (PO)",
-                            `${db.purchaseOrders.length} PO & ${db.emailDispatches.length} email Resend`,
-                          ],
-                          [
-                            "EXECUTIVE_SUMMARY",
-                            "Ringkasan Eksekutif Toko",
-                            "Gabungan kas, order, gudang & PO",
-                          ],
-                        ] as const
-                      ).map(([type, title, desc]) => (
-                        <button
-                          key={type}
-                          type="button"
-                          disabled={generatingReportType !== null}
-                          onClick={() => handleGenerateReportDirect(type)}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-left transition hover:border-blue-400 hover:bg-blue-50/50 disabled:opacity-50"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-900">
-                              {title}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">
-                              {generatingReportType === type
-                                ? "Menyusun dokumen..."
-                                : desc}
-                            </div>
-                          </div>
-                          <span className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1 text-[10.5px] font-bold text-white">
-                            Buat
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    {db.generatedReports.length > 0 && (
-                      <div className="mt-4 space-y-2 border-t border-slate-200 pt-3.5">
-                        <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">
-                          Dokumen Terbaru Siap Unduh
-                        </div>
-                        {db.generatedReports.slice(0, 3).map((rep) => (
-                          <div
-                            key={rep.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900">
-                                {rep.title}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                {rep.rows.length} baris &bull;{" "}
-                                {new Date(rep.createdAt).toLocaleTimeString(
-                                  "id-ID",
-                                  { hour: "2-digit", minute: "2-digit" }
-                                )}
-                              </div>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openPrintableBusinessReport(rep, db.store)
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-blue-700"
-                              >
-                                <Printer className="h-3 w-3" />
-                                PDF
-                              </button>
-                              <button
-                                type="button"
-                                disabled={exportingOfficeKey !== null}
-                                onClick={() =>
-                                  handleExportOfficeReport(rep, "xlsx")
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                              >
-                                <FileSpreadsheet className="h-3 w-3" />
-                                {exportingOfficeKey === `${rep.id}-xlsx`
-                                  ? "..."
-                                  : "Excel"}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={exportingOfficeKey !== null}
-                                onClick={() =>
-                                  handleExportOfficeReport(rep, "docx")
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                              >
-                                <FileText className="h-3 w-3" />
-                                {exportingOfficeKey === `${rep.id}-docx`
-                                  ? "..."
-                                  : "Word"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => downloadBusinessReportCsv(rep)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
-                              >
-                                CSV
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Pesanan Pembeli Terbaru (Data Sintetis Omnichannel) */}
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
-                    <div className="flex items-center gap-2">
-                      <ShoppingBag className="h-4 w-4 text-indigo-600" />
-                      <div>
-                        <h3 className="text-sm font-bold text-slate-900">
-                          Pesanan Pembeli Terbaru (Data Sintetis)
-                        </h3>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
-                          {totalOrdersCount} order dari {uniqueBuyersCount}{" "}
-                          pembeli anonim (CUST-XXX) &bull; Total{" "}
-                          {formatRp(totalOrdersRevenueRp)}
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         disabled={exportingOfficeKey !== null}
-                        onClick={() => handleExportOfficeTable("ORDERS", "xlsx")}
-                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+                        onClick={() =>
+                          handleExportOfficeReport(lastGeneratedReport, "xlsx")
+                        }
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-[#047857] hover:bg-emerald-100 disabled:opacity-50"
                       >
-                        <FileSpreadsheet className="h-3 w-3" />
-                        Excel
+                        <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Excel (.xlsx)</span>
                       </button>
-                      {db.customerOrders.length > 6 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllOrders((v) => !v)}
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
-                        >
-                          {showAllOrders
-                            ? "Ringkas"
-                            : `Semua (${db.customerOrders.length})`}
-                        </button>
-                      )}
                       <button
                         type="button"
-                        disabled={isRunningAgent}
-                        onClick={() => {
-                          const p =
-                            "Berapa orang yang sudah melakukan order saat ini? Tampilkan jumlah pembeli unik, repeat order, dan buatkan dokumen laporan penjualan.";
-                          setPromptInput(p);
-                          handleRunAgent(p);
-                        }}
-                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition hover:bg-indigo-100"
+                        disabled={exportingOfficeKey !== null}
+                        onClick={() =>
+                          handleExportOfficeReport(lastGeneratedReport, "docx")
+                        }
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-bold text-[#1D4ED8] hover:bg-blue-50 disabled:opacity-50"
                       >
-                        Analisis di Agen AI
+                        <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Word (.docx)</span>
                       </button>
-                    </div>
-                  </div>
-
-                  <div className="p-4 sm:p-5">
-                    {/* Mobile stacked orders */}
-                    <div className="space-y-2.5 sm:hidden">
-                      {(showAllOrders
-                        ? db.customerOrders
-                        : db.customerOrders.slice(0, 5)
-                      ).map((ord) => (
-                        <div
-                          key={ord.id}
-                          className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs tabular-nums"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="whitespace-nowrap font-mono text-[10.5px] font-bold text-blue-700">
-                              {ord.orderNumber}
-                            </span>
-                            <span className="whitespace-nowrap rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
-                              {ord.channel}
-                            </span>
-                          </div>
-                          <div className="mt-1 font-semibold text-slate-900">
-                            {ord.productName} ({ord.quantity}x)
-                          </div>
-                          <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                            <span className="font-mono text-slate-500">
-                              {ord.customerCode}
-                            </span>
-                            <span className="font-bold text-slate-900">
-                              {formatRp(ord.totalAmountRp)}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Desktop compact table */}
-                    <div className="hidden overflow-x-auto rounded-xl border border-slate-200 sm:block">
-                      <table className="w-full text-left text-xs tabular-nums">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                          <tr>
-                            <th className="px-3 py-2">Order &amp; Pembeli</th>
-                            <th className="px-3 py-2">Kanal</th>
-                            <th className="px-3 py-2">Produk</th>
-                            <th className="px-3 py-2 text-right">Total</th>
-                            <th className="px-3 py-2 text-center">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {(showAllOrders
-                            ? db.customerOrders
-                            : db.customerOrders.slice(0, 6)
-                          ).map((ord) => (
-                            <tr key={ord.id} className="hover:bg-slate-50/80">
-                              <td className="whitespace-nowrap px-3 py-2.5">
-                                <div className="font-mono text-[11px] font-bold text-slate-900">
-                                  {ord.orderNumber}
-                                </div>
-                                <div className="font-mono text-[10px] text-slate-500">
-                                  {ord.customerCode}
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2.5">
-                                <span className="inline-block whitespace-nowrap rounded-md bg-slate-100 px-2 py-0.5 text-[10.5px] font-semibold text-slate-700">
-                                  {ord.channel}
-                                </span>
-                              </td>
-                              <td className="px-3 py-2.5">
-                                <div className="max-w-[175px] truncate font-medium text-slate-800">
-                                  {ord.productName}
-                                </div>
-                                <div className="text-[10px] text-slate-400">
-                                  {ord.quantity} unit
-                                </div>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-right font-bold text-slate-900">
-                                {formatRp(ord.totalAmountRp)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2.5 text-center">
-                                <span
-                                  className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                                    ord.status === "SELESAI"
-                                      ? "bg-emerald-50 text-emerald-700"
-                                      : ord.status === "DIKIRIM"
-                                        ? "bg-blue-50 text-blue-700"
-                                        : "bg-amber-50 text-amber-800"
-                                  }`}
-                                >
-                                  {ord.status}
-                                </span>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
+                    </>
+                  )}
                 </div>
               </div>
+            )}
+          </div>
 
-              {/* Right 5 Columns: Sticky HITL Approval Gate + Outgoing Email & PO Proof */}
-              <div
-                id="hitl-approval-gate"
-                className="space-y-5 xl:sticky xl:top-6 xl:col-span-5 xl:self-start"
+          {/* TAB 1: COMMAND CENTER & HITL GATE */}
+          {activeTab === "COMMAND_CENTER" && (
+            <div className="space-y-4 lg:space-y-5">
+              {/* Primary Decision Hero Strip (Visible right in first viewport on 390x844, 1280x800, 1440x900) */}
+              <section
+                aria-label="Keputusan prioritas pengadaan"
+                className="ks-card flex flex-col gap-3.5 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
               >
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="h-4.5 w-4.5 shrink-0 text-blue-600" />
-                      <div>
-                        <h2 className="text-sm font-bold text-slate-900">
-                          Gerbang Persetujuan (HITL)
-                        </h2>
-                        <p className="text-[11px] text-slate-500">
-                          Otorisasi pemilik sebelum PO/Email dikirim atau harga
-                          berubah.
-                        </p>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <span
-                        className={`whitespace-nowrap rounded-lg px-2 py-0.5 text-[11px] font-bold tabular-nums ${
-                          pendingApprovals.length > 0
-                            ? "bg-amber-100 text-amber-900"
-                            : "border border-slate-200 bg-white text-slate-600"
-                        }`}
-                      >
-                        {pendingApprovals.length} antrean
-                      </span>
-                      {pendingApprovals.length > 0 && (
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#475569]">
+                    <span className="inline-flex items-center gap-1.5 rounded-md border border-[#D7E0EB] bg-[#F4F7FB] px-2 py-0.5 font-mono text-[#0F172A]">
+                      {liveRuntimeInfo.geminiConfigured
+                        ? `Gemini (${liveRuntimeInfo.geminiModel})`
+                        : "Mesin Lokal Deterministik"}
+                    </span>
+                    <span className="tabular-nums">
+                      Saldo aktif {formatRp(db.store.cashBalanceRp)}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-semibold leading-snug text-[#0F172A] tabular-nums">
+                    <span className="text-[#B91C1C]">
+                      {criticalProductsCount} SKU kritis
+                    </span>
+                    {lowProductsCount > 0
+                      ? `, ${lowProductsCount} stok menipis`
+                      : ""}
+                    . Ruang belanja{" "}
+                    <span className="text-[#047857]">
+                      {formatRp(safeSpendableRp)}
+                    </span>{" "}
+                    setelah cadangan {formatRp(db.guardrails.minSafeCashReserveRp)}
+                    .
+                  </p>
+                  {db.store.pendingPayablesRp > 0 && (
+                    <p className="mt-0.5 text-xs text-[#475569] tabular-nums">
+                      Tagihan pemasok terbuka:{" "}
+                      {formatRp(db.store.pendingPayablesRp)} (informasi terpisah,
+                      belum dikurangkan dari saldo aktif).
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isRunningAgent}
+                    onClick={() => {
+                      setPromptInput(QUICK_SCENARIOS[0].prompt);
+                      void handleRunAgent(QUICK_SCENARIOS[0].prompt, {
+                        intent: "RESTOCK",
+                      });
+                    }}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] px-4 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-[#1E40AF] disabled:opacity-50 sm:flex-initial"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    <span>
+                      {isRunningAgent
+                        ? "Menyusun rencana..."
+                        : "Tinjau rencana stok"}
+                    </span>
+                  </button>
+
+                  {pendingApprovals.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={jumpToApprovalGate}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-[#92400E] hover:bg-amber-100"
+                    >
+                      <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                      <span>Tinjau {pendingApprovals.length} draf</span>
+                    </button>
+                  )}
+                </div>
+              </section>
+
+              {/* 4 Concise KPI Cards */}
+              <SummaryMetrics
+                cashBalanceRp={db.store.cashBalanceRp}
+                minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
+                pendingPayablesRp={db.store.pendingPayablesRp}
+                safeSpendableRp={safeSpendableRp}
+                reserveBreached={reserveBreached}
+                reserveDeficitRp={reserveDeficitRp}
+                reserveRatioPercent={reserveRatioPercent}
+                criticalCount={criticalProductsCount}
+                lowCount={lowProductsCount}
+                deadStockCount={deadStockProducts.length}
+                deadStockLockedCapitalRp={deadStockLockedCapitalRp}
+                totalOrdersCount={totalOrdersCount}
+                uniqueBuyersCount={uniqueBuyersCount}
+                totalOrdersRevenueRp={totalOrdersRevenueRp}
+                pendingApprovalsCount={pendingApprovals.length}
+                purchaseOrdersCount={db.purchaseOrders.length}
+                emailDispatchesCount={db.emailDispatches.length}
+              />
+
+              {/* Single-Instance Responsive Grid (7:5 on Desktop; Mobile stacks CTA -> Approval Gate -> Trace -> Reports) */}
+              <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] xl:gap-6">
+                {/* Block 1 (order-1, Desktop Left Row 1): Other Scenarios, Free Input & File Upload */}
+                <div className="min-w-0 order-1 lg:col-start-1 lg:row-start-1">
+                  <section
+                    aria-label="Instruksi bebas dan skenario tambahan"
+                    className="ks-card overflow-hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3">
+                      <h2 className="text-base font-bold text-[#0F172A]">
+                        Instruksi &amp; Skenario Cepat
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".xlsx,.csv,.txt"
+                          onChange={handleCsvFileUpload}
+                          className="hidden"
+                        />
                         <button
                           type="button"
-                          onClick={handleClearPendingQueue}
-                          title="Bersihkan semua antrean draf"
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                          disabled={isRunningAgent}
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#D7E0EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB] disabled:opacity-50"
                         >
-                          Bersihkan
+                          <Upload className="h-3.5 w-3.5 text-[#475569]" aria-hidden="true" />
+                          <span>Unggah Excel/CSV</span>
                         </button>
+                        <button
+                          type="button"
+                          disabled={isRunningAgent}
+                          onClick={handleLoadSampleCsv}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-blue-200 bg-[#EFF6FF] px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] hover:bg-blue-100 disabled:opacity-50"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Contoh CSV</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3.5 p-4">
+                      {/* All 4 Quick Scenarios remain accessible */}
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {QUICK_SCENARIOS.map((sc, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            disabled={isRunningAgent}
+                            onClick={() => {
+                              setPromptInput(sc.prompt);
+                              void handleRunAgent(sc.prompt, {
+                                intent: sc.intent,
+                              });
+                            }}
+                            className="group min-h-[44px] rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] px-3.5 py-2.5 text-left hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/60 disabled:opacity-50"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0F172A] group-hover:text-[#1D4ED8]">
+                              <span>{sc.title}</span>
+                              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#475569] group-hover:text-[#1D4ED8]" aria-hidden="true" />
+                            </div>
+                            <div className="mt-0.5 text-xs text-[#475569]">
+                              {sc.hint}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Free-form Prompt Input */}
+                      <div>
+                        <label
+                          htmlFor="main-agent-prompt"
+                          className="block text-xs font-semibold text-[#475569]"
+                        >
+                          Instruksi bebas ke agen
+                        </label>
+                        <div className="mt-1.5 overflow-hidden rounded-xl border border-[#D7E0EB] bg-white focus-within:border-[#1D4ED8] focus-within:ring-2 focus-within:ring-[#1D4ED8]/15">
+                          <textarea
+                            id="main-agent-prompt"
+                            rows={2}
+                            value={promptInput}
+                            onChange={(e) => setPromptInput(e.target.value)}
+                            placeholder="Contoh: Siapkan draf PO untuk FAS-Pash-Htm dengan plafon Rp500.000..."
+                            className="w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-2 text-sm leading-relaxed text-[#0F172A] placeholder:text-[#475569]/70 focus:outline-none"
+                          />
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#D7E0EB] bg-[#F8FAFC] px-3 py-2">
+                            <span className="text-xs text-[#475569]">
+                              Aksi kritis selalu ditahan di Gerbang Persetujuan.
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {promptInput.trim().length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isRunningAgent}
+                                  onClick={() => setPromptInput("")}
+                                  className="min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#475569] hover:bg-slate-200/70 hover:text-[#0F172A] disabled:opacity-40"
+                                >
+                                  Bersihkan
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isRunningAgent || !promptInput.trim()}
+                                onClick={() => void handleRunAgent()}
+                                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#0F172A] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                              >
+                                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {isRunningAgent
+                                    ? "Memproses..."
+                                    : "Jalankan Agen AI"}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+
+                {/* Block 2 (SINGLE INSTANCE! Mobile order-2 right below CTA; Desktop Right Column top) */}
+                <div
+                  id="hitl-approval-gate"
+                  className="min-w-0 order-2 scroll-mt-[76px] lg:col-start-2 lg:row-start-1 lg:row-span-5"
+                >
+                  <ApprovalQueue
+                    headingRef={approvalHeadingRef}
+                    allApprovals={db.pendingApprovals}
+                    pendingApprovals={pendingApprovals}
+                    suppliers={db.suppliers}
+                    emailDispatches={db.emailDispatches}
+                    store={db.store}
+                    minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
+                    maxAutoSpendRp={db.guardrails.maxAutoSpendRp}
+                    maxAutoDiscountPercent={
+                      db.guardrails.maxAutoDiscountPercent
+                    }
+                    isBusyExternal={isRunningAgent}
+                    retryingEmailId={retryingEmailId}
+                    lastDecisionProof={lastDecisionProof}
+                    popupBlockedNotice={popupBlockedNotice}
+                    onDismissPopupNotice={() => setPopupBlockedNotice(null)}
+                    onResolve={handleResolveApproval}
+                    onRevise={handleReviseApproval}
+                    onClearQueue={handleClearPendingQueue}
+                    onRetryEmailOnly={handleRetryEmailOnly}
+                    onPrintPo={handlePrintPoSafe}
+                    onOpenAuditTab={() => setActiveTab("GUARDRAILS")}
+                    onOpenProcurementTab={() => setActiveTab("PROCUREMENT")}
+                  />
+                </div>
+
+                {/* Block 3 (order-3, Desktop Left Row 2): Session History + Execution Trace */}
+                <div className="min-w-0 order-3 space-y-4 lg:col-start-1 lg:row-start-2">
+                  {db.agentRuns.length > 1 && (
+                    <div className="ks-card flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 text-xs">
+                      <span className="font-semibold text-[#475569]">
+                        Riwayat sesi agen:
+                      </span>
+                      {db.agentRuns.slice(0, 4).map((r, idx) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => setLatestRun(r)}
+                          className={`min-h-[34px] rounded-lg px-2.5 py-1 font-mono text-xs font-semibold ${
+                            latestRun?.id === r.id
+                              ? "bg-[#1D4ED8] text-white"
+                              : "bg-[#F4F7FB] text-[#0F172A] hover:bg-slate-200"
+                          }`}
+                        >
+                          #{db.agentRuns.length - idx} (
+                          {new Date(r.createdAt).toLocaleTimeString("id-ID", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                          )
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <ExecutionTracePanel
+                    latestRun={latestRun}
+                    isLoading={isRunningAgent}
+                    lastErrorMessage={errorMessage}
+                    generatedReports={db.generatedReports}
+                    store={db.store}
+                    onRetryLastPrompt={() => void handleRunAgent()}
+                  />
+                </div>
+
+                {/* Block 4 (order-4, Desktop Left Row 3): Reports Center & Buyer History below primary actions */}
+                <div className="min-w-0 order-4 space-y-5 lg:col-start-1 lg:row-start-3">
+                  {/* Pusat Dokumen Laporan Resmi (PDF, Excel & Word) */}
+                  <div className="ks-card overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <FileText className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                        <div>
+                          <h3 className="text-base font-bold text-[#0F172A]">
+                            Pusat Dokumen Laporan Resmi
+                          </h3>
+                          <p className="text-xs text-[#475569]">
+                            Susun berkas siap cetak PDF, Excel (.xlsx), Word
+                            (.docx), dan CSV.
+                          </p>
+                        </div>
+                      </div>
+                      <span className="rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-0.5 font-mono text-xs font-semibold text-[#475569] tabular-nums">
+                        {db.generatedReports.length} tersimpan
+                      </span>
+                    </div>
+
+                    <div className="p-4">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {(
+                          [
+                            [
+                              "SALES_ORDERS",
+                              "Laporan Penjualan & Order",
+                              `${totalOrdersCount} order dari ${uniqueBuyersCount} kode pembeli`,
+                            ],
+                            [
+                              "INVENTORY_STOCK",
+                              "Laporan Stok Barang",
+                              `${db.products.length} SKU (${criticalAndLowProducts.length} perlu restock)`,
+                            ],
+                            [
+                              "PROCUREMENT_PO",
+                              "Laporan Pemesanan (PO)",
+                              `${db.purchaseOrders.length} PO & ${db.emailDispatches.length} log email`,
+                            ],
+                            [
+                              "EXECUTIVE_SUMMARY",
+                              "Ringkasan Eksekutif Toko",
+                              "Gabungan kas, order, gudang & PO",
+                            ],
+                          ] as const
+                        ).map(([type, title, desc]) => (
+                          <button
+                            key={type}
+                            type="button"
+                            disabled={generatingReportType !== null}
+                            onClick={() => handleGenerateReportDirect(type)}
+                            className="flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] px-3.5 py-2.5 text-left hover:border-[#1D4ED8] hover:bg-[#EFF6FF]/60 disabled:opacity-50"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#0F172A]">
+                                {title}
+                              </div>
+                              <div className="mt-0.5 text-xs text-[#475569]">
+                                {generatingReportType === type
+                                  ? "Menyusun dokumen..."
+                                  : desc}
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded-lg bg-[#1D4ED8] px-2.5 py-1 text-xs font-bold text-white">
+                              Buat
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {db.generatedReports.length > 0 && (
+                        <div className="mt-4 space-y-2 border-t border-[#D7E0EB] pt-3.5">
+                          <div className="text-xs font-bold text-[#475569]">
+                            Dokumen terbaru siap unduh
+                          </div>
+                          {db.generatedReports.slice(0, 3).map((rep) => (
+                            <div
+                              key={rep.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] px-3 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-bold text-[#0F172A]">
+                                  {rep.title}
+                                </div>
+                                <div className="text-xs text-[#475569]">
+                                  {rep.rows.length} baris &bull;{" "}
+                                  {new Date(rep.createdAt).toLocaleTimeString(
+                                    "id-ID",
+                                    { hour: "2-digit", minute: "2-digit" }
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintReportSafe(rep)}
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#1D4ED8] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#1E40AF]"
+                                >
+                                  <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>PDF</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={exportingOfficeKey !== null}
+                                  onClick={() =>
+                                    handleExportOfficeReport(rep, "xlsx")
+                                  }
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-[#047857] hover:bg-emerald-100 disabled:opacity-50"
+                                >
+                                  <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>
+                                    {exportingOfficeKey === `${rep.id}-xlsx`
+                                      ? "..."
+                                      : "Excel"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={exportingOfficeKey !== null}
+                                  onClick={() =>
+                                    handleExportOfficeReport(rep, "docx")
+                                  }
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-bold text-[#1D4ED8] hover:bg-blue-50 disabled:opacity-50"
+                                >
+                                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>
+                                    {exportingOfficeKey === `${rep.id}-docx`
+                                      ? "..."
+                                      : "Word"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadBusinessReportCsv(rep)}
+                                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
+                                >
+                                  CSV
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="p-4 sm:p-5">
-                    {pendingApprovals.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-7 text-center">
-                        <ShieldCheck className="mx-auto mb-2 h-6 w-6 text-slate-400" />
-                        <div className="text-xs font-bold text-slate-700">
-                          Belum Ada Aksi Menunggu Otorisasi
+                  {/* Pesanan Pembeli Terbaru (Data Sintetis Omnichannel) */}
+                  <div className="ks-card overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        <ShoppingBag className="h-4 w-4 text-[#1D4ED8]" aria-hidden="true" />
+                        <div>
+                          <h3 className="text-base font-bold text-[#0F172A]">
+                            Pesanan Pembeli Terbaru (Sintetis)
+                          </h3>
+                          <p className="text-xs text-[#475569] tabular-nums">
+                            {totalOrdersCount} order dari {uniqueBuyersCount}{" "}
+                            kode pembeli (CUST-XXX) &bull; Total{" "}
+                            {formatRp(totalOrdersRevenueRp)}
+                          </p>
                         </div>
-                        <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                          Jalankan perintah di sebelah kiri atau catat penjualan
-                          pada menu Gudang hingga stok menipis untuk memicu
-                          gerbang persetujuan.
-                        </p>
                       </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {pendingApprovals.map((apr) => (
-                          <ApprovalGateCard
-                            key={apr.id}
-                            approval={apr}
-                            currentCashBalanceRp={db.store.cashBalanceRp}
-                            minSafeCashReserveRp={
-                              db.guardrails.minSafeCashReserveRp
-                            }
-                            onResolve={handleResolveApproval}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Latest Resend Emails Sent */}
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50/90 px-4 py-3 sm:px-5">
-                    <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-600">
-                      <Mail className="h-3.5 w-3.5 text-blue-600" />
-                      Email Keluar (Resend API)
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("PROCUREMENT")}
-                      className="text-xs font-semibold text-blue-700 hover:underline"
-                    >
-                      Semua PO &amp; Email &rarr;
-                    </button>
-                  </div>
-
-                  <div className="p-4 sm:p-5">
-                    {db.emailDispatches.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        Belum ada email keluar. Setujui draf PO atau jalankan
-                        perintah peringatan stok menipis untuk melihat
-                        pengiriman Resend di sini.
-                      </p>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {db.emailDispatches.slice(0, 3).map((em) => (
-                          <div
-                            key={em.id}
-                            className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs"
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={exportingOfficeKey !== null}
+                          onClick={() => handleExportOfficeTable("ORDERS", "xlsx")}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-[#047857] hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Excel</span>
+                        </button>
+                        {db.customerOrders.length > 6 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllOrders((v) => !v)}
+                            className="min-h-[36px] rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-1 text-xs font-semibold text-[#0F172A] hover:bg-[#F4F7FB]"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="font-mono text-[10px] font-bold text-blue-700">
-                                {em.category} &bull;{" "}
-                                {em.mode === "LIVE_RESEND_API"
-                                  ? em.sandboxRouted
-                                    ? "RESEND LIVE (SANDBOX)"
-                                    : "RESEND LIVE"
-                                  : "PREVIEW LOKAL"}
+                            {showAllOrders
+                              ? "Ringkas"
+                              : `Semua (${db.customerOrders.length})`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isRunningAgent}
+                          onClick={() => {
+                            const p =
+                              "Berapa orang yang sudah melakukan order saat ini? Tampilkan jumlah pembeli unik, repeat order, dan buatkan dokumen laporan penjualan.";
+                            setPromptInput(p);
+                            void handleRunAgent(p);
+                          }}
+                          className="min-h-[36px] rounded-lg border border-blue-200 bg-[#EFF6FF] px-2.5 py-1 text-xs font-bold text-[#1D4ED8] hover:bg-blue-100"
+                        >
+                          Analisis di Agen AI
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-4">
+                      {/* Mobile stacked orders */}
+                      <div className="space-y-2.5 sm:hidden">
+                        {(showAllOrders
+                          ? db.customerOrders
+                          : db.customerOrders.slice(0, 5)
+                        ).map((ord) => (
+                          <div
+                            key={ord.id}
+                            className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3 text-xs tabular-nums"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="whitespace-nowrap font-mono font-bold text-[#1D4ED8]">
+                                {ord.orderNumber}
                               </span>
-                              <span
-                                className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                  em.delivered
-                                    ? "bg-emerald-50 text-emerald-700"
-                                    : "bg-rose-50 text-rose-700"
-                                }`}
-                              >
-                                {em.delivered ? "TERKIRIM" : "GAGAL"}
+                              <span className="whitespace-nowrap rounded-md border border-[#D7E0EB] bg-white px-2 py-0.5 font-semibold text-[#475569]">
+                                {ord.channel}
                               </span>
                             </div>
-                            <div className="mt-1 font-bold text-slate-900">
-                              {em.subject}
+                            <div className="mt-1 font-semibold text-[#0F172A]">
+                              {ord.productName} ({ord.quantity}x)
                             </div>
-                            <div className="break-all text-[11px] text-slate-500">
-                              Kepada:{" "}
-                              <span className="font-mono text-slate-700">
-                                {em.to}
+                            <div className="mt-1.5 flex items-center justify-between">
+                              <span className="font-mono text-[#475569]">
+                                {ord.customerCode}
+                              </span>
+                              <span className="font-bold text-[#0F172A]">
+                                {formatRp(ord.totalAmountRp)}
                               </span>
                             </div>
-                            {em.errorDetail && (
-                              <div className="mt-1 text-[11px] text-rose-700">
-                                {em.errorDetail}
-                              </div>
-                            )}
                           </div>
                         ))}
                       </div>
-                    )}
+
+                      {/* Desktop compact table */}
+                      <div className="hidden overflow-x-auto rounded-xl border border-[#D7E0EB] sm:block">
+                        <table className="w-full text-left text-xs tabular-nums">
+                          <thead className="border-b border-[#D7E0EB] bg-[#F8FAFC] font-bold text-[#475569]">
+                            <tr>
+                              <th className="px-3 py-2.5">Order &amp; Pembeli</th>
+                              <th className="px-3 py-2.5">Kanal</th>
+                              <th className="px-3 py-2.5">Produk</th>
+                              <th className="px-3 py-2.5 text-right">Total</th>
+                              <th className="px-3 py-2.5 text-center">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#E2E8F0]">
+                            {(showAllOrders
+                              ? db.customerOrders
+                              : db.customerOrders.slice(0, 6)
+                            ).map((ord) => (
+                              <tr key={ord.id} className="hover:bg-[#F8FAFC]">
+                                <td className="whitespace-nowrap px-3 py-2.5">
+                                  <div className="font-mono font-bold text-[#0F172A]">
+                                    {ord.orderNumber}
+                                  </div>
+                                  <div className="font-mono text-[#475569]">
+                                    {ord.customerCode}
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2.5">
+                                  <span className="inline-block whitespace-nowrap rounded-md bg-[#F4F7FB] px-2 py-0.5 font-semibold text-[#0F172A]">
+                                    {ord.channel}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <div className="max-w-[180px] truncate font-medium text-[#0F172A]">
+                                    {ord.productName}
+                                  </div>
+                                  <div className="text-[#475569]">
+                                    {ord.quantity} unit
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2.5 text-right font-bold text-[#0F172A]">
+                                  {formatRp(ord.totalAmountRp)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2.5 text-center">
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 font-bold ${
+                                      ord.status === "SELESAI"
+                                        ? "bg-emerald-50 text-[#047857]"
+                                        : ord.status === "DIKIRIM"
+                                          ? "bg-[#EFF6FF] text-[#1D4ED8]"
+                                          : "bg-amber-50 text-[#92400E]"
+                                    }`}
+                                  >
+                                    {ord.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
                   </div>
                 </div>
+
+                {/* Trailing Desktop Spacer Row so excess right-column height stays cleanly below left blocks */}
+                <div className="hidden lg:col-start-1 lg:row-start-4 lg:row-span-2 lg:block" />
               </div>
             </div>
           )}
@@ -2217,20 +2798,36 @@ export function KasStokWorkspace({
               transactions={db.transactions}
               cashBalanceRp={db.store.cashBalanceRp}
               minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
+              currentVersion={liveRuntimeInfo.version}
               onOpenAddCash={() => setShowAddCash(true)}
               onExportCashCsv={handleExportCashCsv}
-              onSendCsvToAgent={(csvContent) => {
-                const composed = `Analisis berkas CSV rekap penjualan dan biaya harian berikut, hitung omzet/laba serta dampak stok kritis, lalu siapkan draf PO:\n\`\`\`csv\n${csvContent}\n\`\`\``;
-                setPromptInput(composed);
-                handleRunAgent(composed);
+              onSendCsvToAgent={(csvContent, label) => {
+                const shortPrompt = `Analisis rekap harian (${label}), hitung omzet, laba, serta dampak stok kritis, lalu siapkan draf PO sesuai ruang kas aman.`;
+                setPromptInput(shortPrompt);
+                void handleRunAgent(shortPrompt, {
+                  intent: "RESTOCK",
+                  csvContent,
+                  csvFileName: label,
+                });
               }}
-              onCommittedRecap={(updatedDb, newlyCritical, msg) => {
-                setDb(updatedDb);
+              onCommittedRecap={(
+                updatedDb,
+                updatedVersion,
+                updatedRuntimeInfo,
+                transitioned,
+                msg
+              ) => {
+                applyServerSnapshot(
+                  updatedDb,
+                  updatedVersion,
+                  updatedRuntimeInfo
+                );
                 setBannerMessage(msg);
-                if (newlyCritical.length > 0) {
-                  setProactiveLowStockProduct(newlyCritical[0]);
+                if (transitioned.length > 0) {
+                  setProactiveTransitions(transitioned);
                 }
               }}
+              onConflictReload={syncStateFromServer}
             />
           )}
 
@@ -2667,23 +3264,23 @@ export function KasStokWorkspace({
                             </td>
                             <td className="px-3 py-3 text-center">
                               {prod.status === "CRITICAL_LOW" && (
-                                <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                                  KRITIS
+                                <span className="whitespace-nowrap rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-bold text-[#B91C1C]">
+                                  Kritis
                                 </span>
                               )}
                               {prod.status === "LOW" && (
-                                <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                                  MENIPIS
+                                <span className="whitespace-nowrap rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-bold text-[#92400E]">
+                                  Menipis
                                 </span>
                               )}
                               {prod.status === "DEAD_STOCK" && (
-                                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
-                                  DEAD-STOCK
+                                <span className="whitespace-nowrap rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-800">
+                                  Stok mengendap
                                 </span>
                               )}
                               {prod.status === "HEALTHY" && (
-                                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
-                                  AMAN
+                                <span className="whitespace-nowrap rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-[#047857]">
+                                  Aman
                                 </span>
                               )}
                             </td>
@@ -2692,7 +3289,7 @@ export function KasStokWorkspace({
                                 <button
                                   type="button"
                                   onClick={() => setStockModalProduct(prod)}
-                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:border-blue-600 hover:text-blue-700"
+                                  className="whitespace-nowrap rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#1D4ED8] hover:text-[#1D4ED8]"
                                 >
                                   Jual / Stok
                                 </button>
@@ -2813,7 +3410,19 @@ export function KasStokWorkspace({
                   </div>
 
                   <div className="space-y-4 p-4 sm:p-5">
-                    {db.purchaseOrders.map((po) => (
+                    {db.purchaseOrders.map((po) => {
+                      const poDispatchStatus =
+                        po.dispatchStatus ??
+                        (po.emailMode === "SIMULATED_EMAIL"
+                          ? "SIMULATED"
+                          : po.emailDelivered
+                            ? "ACCEPTED"
+                            : "FAILED");
+                      const needsEmailRetry =
+                        Boolean(po.approvalId) &&
+                        (poDispatchStatus === "FAILED" ||
+                          poDispatchStatus === "UNKNOWN");
+                      return (
                       <div
                         key={po.id}
                         className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
@@ -2824,11 +3433,23 @@ export function KasStokWorkspace({
                               <span className="font-mono text-sm font-extrabold text-blue-700">
                                 {po.poNumber}
                               </span>
-                              <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-700">
-                                {po.status}
+                              <span
+                                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                                  poDispatchStatus === "FAILED"
+                                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                                    : poDispatchStatus === "UNKNOWN"
+                                      ? "border-amber-200 bg-amber-50 text-amber-800"
+                                      : "border-blue-200 bg-blue-50 text-blue-700"
+                                }`}
+                              >
+                                {poDispatchStatus === "FAILED"
+                                  ? "PO disetujui, email gagal"
+                                  : poDispatchStatus === "UNKNOWN"
+                                    ? "PO disetujui, status email belum pasti"
+                                    : po.status}
                               </span>
                               <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                                Email: {po.emailMode === "LIVE_RESEND_API" ? "Resend Live" : "Preview"}
+                                {describeDispatchStatusLabel(po)}
                               </span>
                             </div>
                             <div className="mt-1 text-xs font-bold text-slate-800">
@@ -2841,18 +3462,41 @@ export function KasStokWorkspace({
                               Validator: {po.approvedBy} &bull;{" "}
                               {new Date(po.approvedAt).toLocaleString("id-ID")}
                             </div>
+                            <div className="mt-0.5 text-[10.5px] text-slate-500">
+                              {po.stockReceiptNote ||
+                                "Pembelian dan penerimaan disimulasikan saat disetujui."}
+                            </div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openPrintablePurchaseOrder(po, db.store)
-                            }
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
-                          >
-                            <FileText className="h-3.5 w-3.5" />
-                            Cetak PDF PO
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {needsEmailRetry && po.approvalId && (
+                              <button
+                                type="button"
+                                disabled={retryingEmailId !== null}
+                                onClick={() =>
+                                  void handleRetryEmailOnly(
+                                    po.approvalId!,
+                                    po.poNumber,
+                                    poDispatchStatus === "UNKNOWN"
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                {retryingEmailId === po.approvalId
+                                  ? "Mengirim..."
+                                  : "Kirim Ulang Email Saja"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePrintPoSafe(po)}
+                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3 py-2 text-xs font-bold text-white hover:bg-[#1E40AF]"
+                            >
+                              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Cetak PDF PO</span>
+                            </button>
+                          </div>
                         </div>
 
                         <div className="mt-3 divide-y divide-slate-200/70 rounded-xl border border-slate-200 bg-white px-3 py-1 text-xs tabular-nums">
@@ -2883,7 +3527,8 @@ export function KasStokWorkspace({
                           </div>
                         </div>
                       </div>
-                    ))}
+                    );
+                    })}
                   </div>
                 </div>
               </div>
@@ -2962,40 +3607,45 @@ export function KasStokWorkspace({
                 </div>
 
                 {/* Full Email Dispatch History */}
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="border-b border-slate-200 bg-slate-50/90 px-4 py-3 sm:px-5">
-                    <h2 className="text-sm font-bold text-slate-900">
-                      Riwayat Email Terkirim (Resend)
+                <div className="ks-card overflow-hidden">
+                  <div className="border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3 sm:px-5">
+                    <h2 className="text-sm font-bold text-[#0F172A]">
+                      Riwayat Log Surel (Resend)
                     </h2>
                   </div>
                   <div className="p-4 sm:p-5">
                     {db.emailDispatches.length === 0 ? (
-                      <p className="text-xs text-slate-500">
-                        Belum ada email yang dikirim pada sesi ini.
+                      <p className="text-xs text-[#475569]">
+                        Belum ada log surel pada sesi ini.
                       </p>
                     ) : (
                       <div className="space-y-2.5">
-                        {db.emailDispatches.slice(0, 6).map((em) => (
-                          <div
-                            key={em.id}
-                            className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="font-mono text-[10px] font-bold text-blue-700">
-                                {em.category} ({em.mode === "LIVE_RESEND_API" ? "LIVE" : "PREVIEW"})
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-400">
-                                {new Date(em.sentAt).toLocaleTimeString("id-ID")}
-                              </span>
+                        {db.emailDispatches.slice(0, 6).map((em) => {
+                          const badge = formatEmailBadge(em);
+                          return (
+                            <div
+                              key={em.id}
+                              className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 font-mono text-xs font-bold ${badge.cls}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="font-mono text-xs text-[#475569]">
+                                  {new Date(em.sentAt).toLocaleTimeString("id-ID")}
+                                </span>
+                              </div>
+                              <div className="mt-1 font-semibold text-[#0F172A]">
+                                {em.subject}
+                              </div>
+                              <div className="break-all font-mono text-xs text-[#475569]">
+                                Tampilan: {em.to}
+                              </div>
                             </div>
-                            <div className="mt-1 font-semibold text-slate-900">
-                              {em.subject}
-                            </div>
-                            <div className="break-all font-mono text-[11px] text-slate-500">
-                              To: {em.to}
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -3024,7 +3674,7 @@ export function KasStokWorkspace({
                   <div className="space-y-3.5 p-4 text-xs sm:p-5">
                     <div>
                       <label className="block font-bold text-slate-700">
-                        Email Penerima Peringatan Stok Menipis (Resend)
+                        Email Tampilan Peringatan Stok Sintetis (@demo.kasstok.id)
                       </label>
                       <input
                         type="email"
@@ -3037,7 +3687,7 @@ export function KasStokWorkspace({
 
                     <div>
                       <label className="block font-bold text-slate-700">
-                        Batas Maksimal Belanja Tanpa Izin (Rp)
+                        Ambang Eskalasi Risiko Belanja (Rp)
                       </label>
                       <input
                         type="number"
@@ -3049,6 +3699,9 @@ export function KasStokWorkspace({
                         }
                         className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
+                      <p className="mt-1 text-[10.5px] text-slate-500">
+                        Bukan izin belanja otomatis: semua aksi kritis tetap memerlukan HITL; nilai di atas ambang ini memicu peringatan eskalasi risiko ekstra.
+                      </p>
                     </div>
 
                     <div>
@@ -3069,7 +3722,7 @@ export function KasStokWorkspace({
 
                     <div>
                       <label className="block font-bold text-slate-700">
-                        Batas Diskon Promo Otomatis (%)
+                        Plafon Keras Diskon Promo Mode Demo (%)
                       </label>
                       <input
                         type="number"
@@ -3081,23 +3734,25 @@ export function KasStokWorkspace({
                         }
                         className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
+                      <p className="mt-1 text-[10.5px] text-slate-500">
+                        Berlaku sebagai batas atas keras promo mode demo dan harga jual promo wajib tetap di atas HPP.
+                      </p>
                     </div>
 
-                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                    <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
                       <input
                         type="checkbox"
                         checked={requireWebhookApproval}
-                        onChange={(e) =>
-                          setRequireWebhookApproval(e.target.checked)
-                        }
+                        disabled
+                        readOnly
                         className="mt-0.5 h-4 w-4 accent-blue-600"
                       />
                       <div>
                         <div className="font-bold text-slate-800">
-                          Wajib Otorisasi Manusia untuk Pengiriman Email (Resend)
+                          Otorisasi HITL Wajib untuk Surel Eksternal (Aktif Permanen di Demo)
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          Pengiriman PO, email peringatan stok, dan promosi melalui Resend API tidak dapat dikirim tanpa klik Setujui.
+                          Pengiriman PO, surel peringatan stok, dan promosi melalui Resend API wajib melalui persetujuan manusia dan diarahkan aman ke kotak uji server.
                         </div>
                       </div>
                     </label>
@@ -3121,11 +3776,11 @@ export function KasStokWorkspace({
                       Uji Integrasi Email Resend &amp; API Eksternal
                     </h3>
                     <p className="mt-0.5 text-[11px] text-slate-500">
-                      Status Resend:{" "}
+                      Status Konfigurasi Resend:{" "}
                       <strong className="font-mono text-blue-700">
-                        {runtimeInfo.resendConfigured
-                          ? "LIVE API AKTIF"
-                          : "Mode Preview (Isi RESEND_API_KEY di .env.local)"}
+                        {liveRuntimeInfo.resendConfigured
+                          ? "KOTAK UJI TERKENDALI SERVER AKTIF"
+                          : "Mode Simulasi Lokal (SIMULATED)"}
                       </strong>
                     </p>
                   </div>
@@ -3166,18 +3821,18 @@ export function KasStokWorkspace({
                 </div>
               </div>
 
-              {/* Immutable Audit Log */}
+              {/* Demo Audit Log */}
               <div className="xl:col-span-7">
-                <div className="overflow-hidden rounded-2xl border border-slate-300/75 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
+                <div className="ks-card overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3.5 sm:px-5">
                     <div className="flex items-center gap-2">
-                      <History className="h-4.5 w-4.5 text-blue-600" />
+                      <History className="h-4.5 w-4.5 text-[#1D4ED8]" aria-hidden="true" />
                       <div>
-                        <h2 className="text-sm font-bold text-slate-900">
-                          Jejak Audit Kolaborasi (Immutable Audit Log)
+                        <h2 className="text-base font-bold text-[#0F172A]">
+                          Riwayat audit demo
                         </h2>
-                        <p className="text-[11px] text-slate-500">
-                          Merekam seluruh transaksi CRUD gudang, penalaran agen AI, dan pengiriman email.
+                        <p className="text-xs text-[#475569]">
+                          Catatan berurutan seluruh keputusan pemilik, perubahan gudang/kas, agen AI, dan log surel pada sesi ini.
                         </p>
                       </div>
                     </div>
@@ -3254,37 +3909,32 @@ export function KasStokWorkspace({
         </main>
       </div>
 
-      {/* Floating AI Assistant Popup (Two-Way Synced with Main Command Center & Persisted History) */}
+      {/* Controlled AI Chat Dialog (Triggered cleanly from header on all 5 tabs, zero overlap!) */}
       <FloatingAgentChat
+        isOpen={chatOpen}
+        onClose={() => setChatOpen(false)}
+        returnFocusRef={chatTriggerRef}
         store={db.store}
         agentRuns={db.agentRuns}
         pendingApprovals={db.pendingApprovals}
         generatedReports={db.generatedReports}
         activeRunId={latestRun?.id}
-        geminiConfigured={runtimeInfo.geminiConfigured}
-        geminiModel={runtimeInfo.geminiModel}
-        pendingApprovalsCount={pendingApprovals.length}
+        geminiConfigured={liveRuntimeInfo.geminiConfigured}
+        geminiModel={liveRuntimeInfo.geminiModel}
+        isBusy={isRunningAgent}
+        sessionGeneration={liveRuntimeInfo.sessionGeneration ?? 1}
         onSelectRun={(run) => {
           setLatestRun(run);
           setActiveTab("COMMAND_CENTER");
         }}
-        onAgentResponse={(updatedDb, run, newApprovals) => {
-          setDb(updatedDb);
-          setLatestRun(run);
-          if (newApprovals.length > 0) {
-            setBannerMessage(
-              `KasStok AI menyiapkan ${newApprovals.length} draf tindakan di Gerbang Persetujuan (HITL).`
-            );
-          }
-        }}
-        onJumpToApprovals={() => {
-          setActiveTab("COMMAND_CENTER");
-          setTimeout(() => {
-            document
-              .getElementById("hitl-approval-gate")
-              ?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }, 120);
-        }}
+        onSendPrompt={(prompt, opts) =>
+          handleRunAgent(prompt, {
+            intent: opts?.intent,
+            startNewThread: opts?.startNewThread,
+            stayOnCurrentTab: true,
+          })
+        }
+        onJumpToApprovals={jumpToApprovalGate}
       />
     </div>
   );

@@ -7,70 +7,94 @@
 > *(Muhamad Ihsan, Ade Ramadhani Putra, M Hasbi Hasbullah, Sazkia Salsabila)*  
 > **Live Demo (Tanpa Login):** https://kasstok-techleague.vercel.app
 
-**KasStok** adalah aplikasi web operasional harian dan agen pengadaan stok otonom (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel / toko online multi-channel di Indonesia**. Aplikasi ini menyatukan pencatatan kas & kalkulasi laba harian dari berkas CSV, manajemen gudang & etalase katalog penuh (CRUD), serta **Agen AI Otonom berbasis Google Gemini** dengan gerbang **Configurable Human-in-the-Loop (HITL)** dan pengiriman surel nyata melalui **Resend Email API**.
+**KasStok** adalah aplikasi *web* operasional harian dan agen pengadaan stok aman kas (*Agentic Operations & Cash-Safe Procurement Platform*) untuk **pemilik UMKM ritel *omnichannel* di Indonesia** menggunakan data sintetis **Toko Berkah Nusantara**. Aplikasi ini memadukan pembukuan kas harian dan kalkulator rekap Excel (`.xlsx`) / CSV, manajemen gudang serta pemasok penuh (*CRUD*), dan **Agen AI berbasis Google Gemini** dengan gerbang **Human-in-the-Loop (HITL)** tervalidasi *server*, isolasi sesi demo anonim, serta integrasi **Resend Email API**.
 
 ---
 
 ## Key Features
 
 1. **Buku Kas Harian (In/Out), Catat Penjualan Cepat & Kalkulator Rekap Excel (`.xlsx`) / CSV**
-   - Pemilik toko dapat mencatat **Penjualan Cepat (`Catat Penjualan`)** atau kas masuk/keluar manual, maupun mengunggah berkas **Microsoft Excel (`.xlsx`)** dan **`.csv`** rekap penjualan & biaya harian (tersedia tombol *Template Excel `.xlsx`*, *Template CSV*, dan *Muat Contoh Data*).
-   - Sistem otomatis menghitung **Omzet Harian, Total Modal (HPP), Laba Kotor, Margin (%), Biaya Operasional, dan Arus Kas Bersih**, lalu membukukannya langsung ke **Buku Kas**, mengurangi stok gudang, dan mencatat pesanan pembeli.
+   - Pemilik toko dapat mencatat **Penjualan Cepat (`Catat Penjualan`)**, kas masuk/keluar manual (menolak pengeluaran melebihi saldo dan mewajibkan konfirmasi eksplisit bila menembus cadangan kas), maupun mengunggah berkas **Microsoft Excel (`.xlsx`)** dan **`.csv`** (batas 3 MB, validasi ZIP sebelum pemuatan, penolakan formula *spreadsheet*, validasi kesalahan bernomor baris, dan pencegahan *oversell* lintas baris).
+   - Contoh terpadu (`FAS-Koko-L 3`, `FAS-Pash-Htm 5`, `HOM-LunchBox-3S 5`, `ELK-GaN-33W 4`, `EXPENSE 125000`) pada *seed* awal menghasilkan **17 unit terjual, omzet Rp1.298.000, HPP standar Rp682.000, laba kotor Rp616.000 (margin 47,5%), arus kas bersih Rp1.173.000, dan saldo Rp9.623.000** setelah satu pembukuan atomik idempoten.
 2. **Manajemen Gudang & Pemasok Full CRUD, Filter Kategori, Sortir & Pratinjau Etalase Toko**
-   - Mendukung penambahan barang baru, **edit detail produk (nama, harga modal/jual, ROP)**, pencatatan penjualan / perubahan stok manual, kotak pencarian instan, **filter kategori & pengurutan stok/laju jual/harga**, grafik distribusi kesehatan stok, **CRUD penuh pemasok B2B (tambah, edit, hapus)**, serta **Pratinjau Etalase Katalog** yang langsung menampilkan harga diskon aktif.
-3. **Analitik Pesanan Pembeli Sintetis, Generator Dokumen Resmi (PDF, Excel `.xlsx`, Word `.docx`), Chat AI Tersinkron & 12 Autonomous Tools (`@google/genai` Interactions API)**
-   - Tersedia pada halaman utama *Command Center* maupun **Floating AI Chat Popup** di pojok kanan bawah seluruh halaman yang **tersinkron dua arah dengan panel Riwayat Sesi** sehingga pengguna dapat bertanya jumlah pembeli/order, meminta pembuatan dokumen laporan resmi siap unduh **PDF, Microsoft Excel (`.xlsx`), dan Microsoft Word (`.docx`)** (*Laporan Penjualan & Order*, *Laporan Stok Barang*, *Laporan Pemesanan PO*, dan *Ringkasan Eksekutif*), atau memberi perintah pengadaan kapan saja.
-   - Agen memecah sub-tugas secara otonom menggunakan **12 *tools* terprogram**: `get_inventory_status`, `get_cashflow_summary`, `get_customer_orders_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `generate_business_report`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
-4. **Transparansi Penuh (*Jejak Eksekusi Sistem*) & Gerbang Persetujuan HITL**
-   - Seluruh tahapan penalaran agen dan *payload* JSON pemanggilan *tool* ditampilkan transparan di layar.
-   - Sebelum uang kas berkurang, harga etalase berubah, atau email keluar, agen **wajib berhenti** di **Gerbang Persetujuan (HITL)**. Pemilik toko dapat mengatur *Policy Guardrails*, mengedit kuantitas/diskon/alamat email (*Ubah Detail*), meminta **Revisi Ulang (*Adaptive Re-plan*)**, menolak, atau menyetujui eksekusi.
-5. **Aksi Eksternal Nyata (Resend Email API, Dokumen Office `.xlsx`/`.docx`/PDF & PDF PO)**
-   - Setelah diotorisasi manusia, sistem memperbarui saldo kas & stok basis data, mengirimkan **Email HTML resmi via Resend API** (untuk Purchase Order pemasok, Peringatan Stok Menipis, & Kampanye Promo), menghasilkan dokumen **PDF Purchase Order** serta ekspor **Excel (`.xlsx`), Word (`.docx`), PDF, dan CSV** (Laporan Bisnis, Inventori, Buku Kas, Pesanan Pembeli, & Audit Log), lalu merekam ke **Immutable Audit Log**.
+   - Mendukung penambahan barang baru, edit detail produk, pencatatan penjualan/stok tervalidasi (menolak mode tak dikenal dan *oversell*), filter kategori, pengurutan, grafik kesehatan stok, CRUD pemasok B2B sintetis (`@demo.kasstok.id`), penandaan otomatis draf usang (`STALE`) bila produk atau pemasok terkait dihapus, serta **Pratinjau Etalase Katalog** yang diperbarui setelah respons *server*.
+3. **Analitik Pesanan Sintetis, Generator Dokumen Resmi (PDF, `.xlsx`, `.docx`, `.csv`), Chat AI Tersinkron & 12 Autonomous Tools**
+   - Tersedia pada layar utama **Ringkasan & Agen AI** maupun panel dialog **KasStok AI** dari *header* di kelima tab dengan satu pengendali permintaan bersama, status sibuk bersama, dan sinkronisasi versi sesi.
+   - Menggunakan **12 *tools* terprogram** (`@google/genai` *Interactions API* dengan kelanjutan lokal terkontrol dan batas waktu tunggal 18 detik): `get_inventory_status`, `get_cashflow_summary`, `get_customer_orders_summary`, `get_recent_transactions`, `get_purchase_orders_and_emails`, `compare_supplier_offers`, `analyze_sales_csv_report`, `simulate_restock_plan`, `generate_business_report`, `create_and_send_po`, `send_low_stock_alert_email`, dan `apply_deadstock_discount`.
+4. **Kebijakan Kas Murni, Revisi Adaptif Pergantian Pemasok & Gerbang Persetujuan HITL**
+   - Satu fungsi kebijakan murni (`src/lib/agent/policy.ts`) menghitung ruang belanja aman `max(0, saldo aktif - cadangan minimum)` tanpa batas bawah buatan; nol tetap nol, dan belanja agen tidak diizinkan menembus cadangan kas.
+   - Mendukung **Revisi Ulang (*Adaptive Re-plan*)** dengan kolom **Anggaran Revisi (Rp)** yang menyaring MOQ dan plafon sebelum memilih pemasok (urut biaya satuan, waktu kirim, lalu keandalan), menampilkan selisih perubahan (*plafon, pemasok, unit, nilai, hari kirim, alasan*), serta menggantikan draf lama secara atomik tanpa menghapus jejak draf sumber.
+   - **Jejak eksekusi** menampilkan mode aktual per eksekusi, durasi terukur, 3-5 fakta numerik terhitung, dan rincian pemanggilan *tool* beserta JSON tersaring di dalam panel lipat yang dapat diakses lewat *keyboard*.
+5. **Transaksi Aman Konkurensi, Resend Email API Terkendali & Bukti Keputusan**
+   - Satu keputusan persetujuan hanya dapat menghasilkan satu *Purchase Order* (PO), satu debit kas (tanpa penggandaan `reservedCashRp`), dan satu entri pada **Riwayat audit demo** (catatan berurutan di aplikasi) melalui penulisan bersyarat (*optimistic concurrency* kolom `version`).
+   - Status bisnis PO dipisahkan dari status pengiriman surel (`PENDING`, `ACCEPTED`, `FAILED`, `UNKNOWN`, `SIMULATED`) lengkap dengan opsi **Kirim Ulang Email Saja** (`RETRY_EMAIL`) jika gagal kirim, tanpa debit atau penambahan stok kedua.
+   - Pada ruang lingkup demo, **pembelian dan penerimaan stok disimulasikan saat disetujui**, dan pengiriman surel fisik hanya diarahkan ke kotak uji terkendali *server* (`RESEND_TEST_TO_EMAIL`) atau berstatus `SIMULATED` (tidak diklaim terkirim ke surel nyata).
 
 ---
 
 ## Tech Stack
 
-| Komponen | Teknologi & Versi | Lisensi |
+### Pustaka Perangkat Lunak Utama (Sesuai `package-lock.json`)
+
+| Pustaka | Versi Terkunci (`lockfile`) | Lisensi | Sumber / Repositori |
+| :--- | :--- | :--- | :--- |
+| `next` | `15.5.31` | MIT | https://github.com/vercel/next.js |
+| `react` & `react-dom` | `19.3.1` | MIT | https://github.com/facebook/react |
+| `typescript` | `5.9.3` | Apache-2.0 | https://github.com/microsoft/TypeScript |
+| `@google/genai` | `3.12.0` | Apache-2.0 | https://github.com/googleapis/js-genai |
+| `@supabase/supabase-js` | `2.121.0` | MIT | https://github.com/supabase/supabase-js |
+| `exceljs` | `4.4.0` | MIT | https://github.com/exceljs/exceljs |
+| `docx` | `9.23.0` | MIT | https://github.com/dolanmiu/docx |
+| `tailwindcss` | `4.3.5` | MIT | https://github.com/tailwindlabs/tailwindcss |
+| `lucide-react` | `0.475.0` | ISC (sebagian Feather: MIT) | https://github.com/lucide-icons/lucide |
+| Google Fonts (`Plus Jakarta Sans` & `JetBrains Mono`) | Webfont via `next/font/google` | SIL OFL 1.1 | https://fonts.google.com |
+
+### Layanan API & Infrastruktur Eksternal (Terpisah dari Lisensi Pustaka)
+
+| Layanan | Peran pada Aplikasi | Keterangan |
 | :--- | :--- | :--- |
-| **Fullstack Framework** | Next.js `15.5.31` (App Router, React `19.3.1`) | MIT License |
-| **Bahasa Pemrograman** | TypeScript `5.9.3` (Runtime Node.js `v24`) | Apache-2.0 License |
-| **AI SDK & Model** | `@google/genai` `3.12.0` (`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-helium` via Google AI Studio) | Apache-2.0 License |
-| **External Email API** | Resend Email HTTP API (`POST https://api.resend.com/emails`) | Public REST API |
-| **Dokumen Office (`.xlsx` & `.docx`)** | `exceljs` `4.4.0` (Upload & Ekspor Microsoft Excel `.xlsx`), `docx` `9.23.0` (Ekspor Microsoft Word `.docx`) | MIT License |
-| **Styling, Font & Icons** | Tailwind CSS `4.3.5` (MIT), `lucide-react` `0.475.0` (ISC), Google Fonts `Plus Jakarta Sans` & `JetBrains Mono` | MIT / ISC / SIL OFL 1.1 |
-| **Database Layer** | Persistent JSON Store + Supabase PostgreSQL (`@supabase/supabase-js` `2.121.0`, skema di `supabase/schema.sql`) | MIT License |
-| **Deployment** | Vercel + GitHub Public Repository | Free Tier |
+| **Google Gemini API (Google AI Studio)** | Inferensi *Interactions API* (`gemini-3.5-flash-lite`) | Opsional; tersedia *Local Deterministic Runner* jika kunci API tidak diisi. |
+| **Resend Email HTTP API** | Pengiriman surel transaksional (`POST https://api.resend.com/emails`) | Menggunakan `Idempotency-Key` dan batas waktu 7 detik; hanya ke kotak uji *server* `RESEND_TEST_TO_EMAIL` atau mode `SIMULATED`. |
+| **Supabase PostgreSQL** | Penyimpanan *state* sesi *cloud* (`public.kasstok_app_state`) | Opsional untuk demo lokal; *server* memakai `SUPABASE_SERVICE_ROLE_KEY` tanpa *fallback* kunci `anon` untuk menulis. |
+| **Vercel & GitHub** | *Hosting* produksi *serverless* dan repositori kode publik | Menggunakan paket *free tier*. |
 
 ---
 
 ## System Prerequisites
 
-- **Node.js** versi `>= 20.0.0` (direkomendasikan LTS / v22 / v24)
-- **npm** versi `>= 10.0.0`
-- *(Opsional)* **Google Gemini API Key** gratis dari [Google AI Studio](https://aistudio.google.com/apikey) untuk mode penalaran LLM langsung (tersedia *Local Deterministic Tool Runner* agar tetap dapat diuji penuh secara instan).
-- *(Opsional)* **Resend API Key** gratis (3.000 email/bulan di [resend.com/api-keys](https://resend.com/api-keys)) untuk pengiriman email HTML nyata ke kotak masuk.
+- **Node.js** versi `>= 22.0.0` (syarat `engines.node` dari `@google/genai` `3.12.0` dan `@supabase/supabase-js` `2.121.0` pada `package-lock.json`; diverifikasi pada Node.js `v24.21.0`)
+- **npm** versi `>= 10.0.0` (gunakan `npm ci` untuk instalasi deterministik sesuai `package-lock.json`)
+- *(Opsional)* **Google Gemini API Key** dari [Google AI Studio](https://aistudio.google.com/apikey)
+- *(Opsional)* **Resend API Key** dari [resend.com/api-keys](https://resend.com/api-keys) dan kotak uji terkendali `RESEND_TEST_TO_EMAIL`
+- *(Opsional)* Proyek **Supabase PostgreSQL** dengan `SUPABASE_SERVICE_ROLE_KEY` khusus *server*
 
 ---
 
 ## Environment Variables
 
-Salin berkas `.env.example` menjadi `.env.local` pada direktori utama proyek *(jangan unggah `.env.local` ke GitHub)*:
+Salin berkas `.env.example` menjadi `.env.local` pada direktori utama proyek *(jangan unggah `.env.local` atau nilai rahasia ke GitHub)*:
 
 ```env
-# 1. Google Gemini API (Gratis dari Google AI Studio)
-GEMINI_API_KEY=your_gemini_api_key_here
+# 1. Google Gemini API (Opsional; kosong = mode lokal deterministik)
+GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
 
-# 2. Resend Email API (Gratis 3.000 email/bulan di https://resend.com/api-keys)
-RESEND_API_KEY=re_your_resend_api_key
+# 2. Resend Email API (Opsional; pengiriman fisik hanya ke RESEND_TEST_TO_EMAIL)
+RESEND_API_KEY=
 RESEND_FROM_EMAIL=KasStok <onboarding@resend.dev>
-RESEND_TEST_TO_EMAIL=your_email@gmail.com
+RESEND_TEST_TO_EMAIL=
 
-# 3. Opsional: Supabase PostgreSQL Cloud
+# 3. Supabase PostgreSQL Cloud (Opsional untuk demo lokal; wajib Service Role Key di server)
 NEXT_PUBLIC_SUPABASE_URL=
 SUPABASE_SERVICE_ROLE_KEY=
 ```
+
+### Setup Supabase, Mode Lokal, Retensi & Simulasi Demo
+
+- **Tabel Runtime vs ERD:** Tabel *runtime* tunggal yang dibaca dan ditulis aplikasi adalah `public.kasstok_app_state`. Tabel relasional lain pada `supabase/schema.sql` merupakan skema ERD rancangan konseptual dan bukan jalur baca/tulis *runtime* saat ini.
+- **Migrasi Wajib Supabase:** Pada proyek Supabase yang sudah ada, pemilik basis data wajib menjalankan `supabase/migrations/20270102_add_state_version_and_rls.sql` di SQL Editor Supabase. Migrasi ini menambahkan kolom `version BIGINT NOT NULL DEFAULT 0`, `expires_at TIMESTAMPTZ`, indeks kedaluwarsa, *Row Level Security* (RLS), serta mencabut hak akses `anon` dan `authenticated` agar akses hanya dilakukan *server* melalui `service_role`.
+- **Mode Lokal & Retensi Tanpa *Cron*:** Jika `NEXT_PUBLIC_SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` tidak diatur pada pengembangan lokal, aplikasi menyimpan JSON terpisah per sesi secara atomik di `.data/sessions/` dan melabeli mode penyimpanan secara eksplisit di antarmuka. Di lingkungan *serverless* Vercel tanpa Supabase, penyimpanan sementara `/tmp` tidak dijamin persisten antar *cold start*. Setiap pengunjung anonim memperoleh *cookie* `kasstok_sid` (`HttpOnly`, `SameSite=Lax`, `Secure` pada HTTPS, masa berlaku 7 hari). Baris kedaluwarsa dibersihkan secara oportunistik saat pembuatan sesi baru tanpa memerlukan *cron job* tambahan (tersedia pula kueri pembersihan manual pada berkas migrasi).
+- **Simulasi Stok & Status Surel:** Dalam ruang lingkup demo, pembelian dan penerimaan stok disimulasikan langsung saat PO disetujui (bukan klaim barang sudah dikirim pemasok). Pengiriman surel tanpa `RESEND_API_KEY` atau `RESEND_TEST_TO_EMAIL` dicatat sebagai `SIMULATED` dan tidak disebut terkirim; respons HTTP 2xx dari Resend dicatat sebagai `ACCEPTED` (diterima penyedia).
 
 ---
 
@@ -81,44 +105,60 @@ SUPABASE_SERVICE_ROLE_KEY=
    git clone https://github.com/Rama-X2/kasstok-techleague.git
    cd kasstok-techleague
    ```
-2. **Instal seluruh pustaka (*dependencies*):**
+2. **Instal dependensi secara deterministik sesuai `package-lock.json`:**
    ```bash
-   npm install
+   npm ci
    ```
-3. **Konfigurasi environment (opsional untuk mode live Gemini & Resend):**
+3. **Konfigurasi *environment* (opsional):**
    ```bash
    cp .env.example .env.local
    ```
-4. **Jalankan server pengembangan:**
+4. **Jalankan pemeriksaan tipe, tes regresi, dan *build* secara terpisah:**
+   ```bash
+   npm run typecheck
+   npm test
+   npm run build
+   ```
+   *(Catatan skrip: `npm run typecheck` menjalankan `tsc --noEmit`; `npm run lint` saat ini masih menjadi alias `tsc --noEmit` karena ESLint belum dipasang sebagai dependensi tambahan, sehingga pemeriksaan *bundling* dan validasi Next.js wajib dijalankan terpisah lewat `npm run build`. Untuk pengujian HTTP lintas 13 route secara terisolasi tanpa cloud/email nyata, jalankan `node tests/http-smoke.mjs` terhadap server produksi lokal.)*
+5. **Jalankan server pengembangan:**
    ```bash
    npm run dev
    ```
-5. Buka `http://localhost:3000` pada peramban (*browser*).
+6. Buka `http://localhost:3000` pada peramban (*browser*).
 
 ---
 
 ## Usage Example
 
-1. Buka **KasStok** di `https://kasstok-techleague.vercel.app` atau `http://localhost:3000` (langsung masuk ke sesi demo `Pemilik Toko (Demo)` tanpa hambatan login).
-2. Buka menu **Buku Kas & Rekap**, klik **Muat Contoh Data** (atau unggah berkas **Excel `.xlsx`** / `.csv`) -> klik **Hitung Kalkulasi** untuk melihat Omzet, HPP, Laba Kotor, Margin (%), dan Biaya Operasional -> klik **Bukukan ke Buku Kas & Kurangi Stok**, lalu coba ekspor ke **Excel (`.xlsx`)** / **Word (`.docx`)**.
-3. Klik **`Catat Penjualan`** di header atas (atau buka menu **Gudang & Etalase SKU**) untuk mencoba pencatatan pembeli baru, filter kategori & pengurutan, tombol **Edit** detail produk, serta **Etalase Toko**.
-4. Klik tombol mengambang **Tanya KasStok AI** di pojok kanan bawah (tersinkron otomatis dengan menu utama + tombol **Riwayat**), lalu coba tanyakan **"Berapa orang yang sudah melakukan order?"**, **"Buatkan dokumen laporan penjualan & stok"** (langsung menghasilkan kartu unduh **PDF, Excel `.xlsx`, & Word `.docx`**), atau jalankan **"Audit stok kritis & siapkan PO aman kas"**, dan periksa **Jejak Eksekusi Sistem** (klik **Payload** untuk melihat JSON basis data).
-5. Pada kolom **Gerbang Persetujuan (HITL)**, coba klik **Ubah Detail**, coba **Revisi Ulang**, atau klik **Setujui & Kirim PO (Email)** -> unduh **PDF Purchase Order** dan periksa riwayat di **Email Keluar (Resend API)** serta **Batas Kendali & Audit**.
+1. Buka **KasStok** di `https://kasstok-techleague.vercel.app` atau `http://localhost:3000` (langsung mendapat sesi demo terisolasi tanpa *login*).
+2. **Alur Utama Pengadaan & Revisi Pemasok (`FAS-Pash-Htm`):**
+   - Pada tab **Ringkasan & Agen AI**, klik CTA biru utama **Tinjau rencana stok** atau masukkan `Siapkan draf PO untuk FAS-Pash-Htm dengan plafon Rp500.000` -> agen memilih pemasok Bandung (`25 x Rp19.500 = Rp487.500`, MOQ 20, kirim 2 hari) dan menahan draf pada **Gerbang Persetujuan (HITL)**.
+   - Masukkan `350000` pada kolom **Anggaran Revisi (Rp)** lalu klik **Revisi Ulang** -> Bandung (minimum `Rp390.000`) tersaring, sistem beralih ke Surabaya (MOQ 15, `17 x Rp20.500 = Rp348.500`, kirim 4 hari, cakupan sekitar 0,83 hari, risiko jeda sekitar 3,17 hari).
+   - Klik **Ubah Detail**, ubah kuantitas ke `15` (`Rp307.500`), lalu klik **Setujui & Kirim PO (Email)** -> saldo kas menjadi `Rp8.142.500`, stok simulasi menjadi `21`, tercatat 1 PO dan 1 debit baru, serta bukti keputusan muncul dekat kartu untuk cetak PDF PO dan tautan ke **Riwayat audit demo**.
+3. **Alur Buku Kas & Rekap Harian:**
+   - Buka tab **Buku Kas & Rekap**, klik **Muat Contoh Data** (atau unduh & unggah ulang **Template Excel `.xlsx`**) -> klik **Hitung Kalkulasi** (`17` unit, omzet `Rp1.298.000`, HPP standar `Rp682.000`, laba kotor `Rp616.000`, margin `47,5%`, arus kas bersih `Rp1.173.000`) -> klik **Bukukan ke Buku Kas & Kurangi Stok** -> saldo menjadi `Rp9.623.000` pada *seed* awal.
+4. **Panel Chat & Dokumen Laporan:**
+   - Klik tombol **Tanya AI** / **AI** pada *header* (tersedia di kelima tab) untuk menanyakan jumlah pesanan sintetis (`14` order, `11` kode pembeli pada *seed* awal) atau menyusun laporan siap cetak **PDF**, **Excel (`.xlsx`)**, **Word (`.docx`)**, dan **CSV**.
 
 ---
 
 ## Demo Credentials
 
-Aplikasi dirancang **tanpa hambatan login (*Zero-Auth Friction*)** untuk pengujian mandiri (*smoke test*) dewan juri dan pemilih QR Poster:
+Aplikasi dirancang **tanpa hambatan *login* (*Zero-Auth Friction*)** namun menjaga **isolasi sesi per pengunjung**:
 
-- **Sesi Demo Otomatis:** `Pemilik Toko (Demo)` (*Pemilik UMKM - Toko Berkah Nusantara*)
-- **Data Uji & Privasi:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 14 pesanan pembeli anonim `CUST-001`..`CUST-011`, 3 pemasok B2B `@demo.kasstok.id`, alamat notifikasi sintetis `owner.demo@demo.kasstok.id`, dan buku kas simulasi tanpa data pribadi nyata).
-- **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di pojok kiri bawah *sidebar* kapan saja untuk mengembalikan saldo kas (`Rp8.450.000`), stok gudang, buku kas, dan antrean persetujuan ke kondisi awal.
+- **Sesi Demo Terisolasi:** Setiap peramban otomatis memperoleh *cookie* sesi acak (`kasstok_sid`) yang terpisah pada profil `Pemilik Toko (Demo)` (*Toko Berkah Nusantara*).
+- **Data Uji & Privasi:** 100% menggunakan **data sintetis/fiktif** (13 SKU produk, 14 pesanan pembeli anonim `CUST-001`..`CUST-011`, 3 pemasok B2B `@demo.kasstok.id`, alamat tampilan notifikasi `owner.demo@demo.kasstok.id`, tanpa data pribadi nyata atau kredensial *login*).
+- **Kebijakan Mode Demo:** `maxAutoSpendRp` berlaku sebagai **ambang eskalasi risiko** (seluruh aksi kritis tetap wajib HITL), `maxAutoDiscountPercent` berlaku sebagai **plafon keras promo mode demo** (wajib di atas HPP), dan otorisasi surel HITL aktif permanen.
+- **Reset Pengujian:** Klik tombol **`Reset Data Simulasi`** di bagian bawah *sidebar* kapan saja untuk mengembalikan hanya sesi aktif Anda ke saldo awal `Rp8.450.000` tanpa memengaruhi sesi pengunjung lain.
 
 ---
 
 ## License & Acknowledgments
 
-- Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) - Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
-- **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam proses pengembangan perangkat lunak ini, tim memanfaatkan asisten pengkodean AI (**Google Antigravity** dan **Google Gemini**) sebagai alat bantu *brainstorming* arsitektur, penyusunan komponen kode, *debugging*, dan perapihan dokumentasi. Seluruh logika produk, skenario bisnis UMKM, serta validasi sistem dikendalikan oleh anggota tim.
-- Pustaka & aset pihak ketiga (*Next.js, React, Google Gen AI SDK, ExcelJS, docx, Tailwind CSS, Lucide Icons, Supabase JS, Resend REST API, serta Google Fonts Plus Jakarta Sans & JetBrains Mono berlisensi SIL OFL 1.1*) digunakan secara legal sesuai lisensi masing-masing.
+- **Lisensi Proyek:** Proyek ini dilisensikan di bawah **MIT License** (lihat berkas `LICENSE`) - Hak Kekayaan Intelektual milik **Tim Malas Ngoding**.
+- **Pemberitahuan Lisensi Pihak Ketiga (*Third-Party Notices*):**
+  - Pustaka berlisensi **MIT**: `next`, `react`, `react-dom`, `@supabase/supabase-js`, `exceljs`, `docx`, `tailwindcss` (hak cipta masing-masing pemilik proyek sumber terbuka terkait).
+  - Pustaka berlisensi **Apache-2.0**: `@google/genai`, `typescript` (didistribusikan sesuai syarat Apache License 2.0).
+  - Pustaka berlisensi **ISC / MIT**: `lucide-react` - *Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022 (ISC).*
+  - Tipografi berlisensi **SIL Open Font License 1.1 (OFL)**: *Plus Jakarta Sans* (Tokotype) dan *JetBrains Mono* (JetBrains s.r.o.), dimuat melalui `next/font/google`.
+- **Deklarasi Pemanfaatan Alat Bantu AI (Sesuai Ketentuan Orisinalitas Tech League 2026):** Dalam pengembangan, pengujian, dan audit proyek ini, Tim Malas Ngoding menggunakan bantuan alat AI secara terbuka, mencakup audit rancangan/risiko melalui **ChatGPT/Codex** serta bantuan *debugging*, *refactoring*, pengujian otomatis, penyempurnaan antarmuka, dan dokumentasi melalui **Google Antigravity** dan **Google Gemini**. Penetapan aturan bisnis UMKM, arsitektur utama, penelaahan seluruh perubahan kode, serta verifikasi dan reproduksi akhir dilakukan oleh anggota Tim Malas Ngoding.

@@ -4,6 +4,38 @@ export type StockHealthStatus =
   | "HEALTHY"
   | "DEAD_STOCK";
 
+export type EmailDispatchStatus =
+  | "PENDING"
+  | "ACCEPTED"
+  | "FAILED"
+  | "UNKNOWN"
+  | "SIMULATED";
+
+export type AgentIntent =
+  | "RESTOCK"
+  | "REPORT"
+  | "CUSTOMERS"
+  | "DISCOUNT"
+  | "LOW_STOCK_ALERT"
+  | "READ_ONLY";
+
+export type StorageMode =
+  | "SUPABASE_CLOUD"
+  | "LOCAL_JSON"
+  | "VERCEL_EPHEMERAL_TMP";
+
+export interface RuntimeInfo {
+  geminiConfigured: boolean;
+  geminiModel: string;
+  resendConfigured: boolean;
+  resendDeliveryMode: "LIVE_SANDBOX_SERVER_TARGET" | "SIMULATED_ONLY";
+  supabaseConfigured: boolean;
+  storageMode: StorageMode;
+  storageLabel: string;
+  version: number;
+  sessionGeneration?: number;
+}
+
 export interface StoreProfile {
   storeName: string;
   ownerName: string;
@@ -82,17 +114,32 @@ export interface PurchaseOrderItem {
 
 export interface EmailDispatchRecord {
   id: string;
+  dispatchId?: string;
+  idempotencyKey?: string;
   sentAt: string;
+  attemptedAt?: string;
   to: string;
   subject: string;
   category: "PURCHASE_ORDER" | "LOW_STOCK_ALERT" | "PROMO_CAMPAIGN" | "TEST";
   delivered: boolean;
+  dispatchStatus?: EmailDispatchStatus;
   mode: "LIVE_RESEND_API" | "SIMULATED_EMAIL";
   sandboxRouted?: boolean;
   resendMessageId?: string;
   textPreview: string;
   errorDetail?: string;
+  approvalId?: string;
+  poId?: string;
 }
+
+export type PurchaseOrderStatus =
+  | "APPROVED_SENT"
+  | "APPROVED_EMAIL_PENDING"
+  | "APPROVED_EMAIL_FAILED"
+  | "APPROVED_EMAIL_UNKNOWN"
+  | "APPROVED_SIMULATED"
+  | "COMPLETED"
+  | "CANCELLED";
 
 export interface PurchaseOrder {
   id: string;
@@ -107,11 +154,28 @@ export interface PurchaseOrder {
   leadTimeDays: number;
   items: PurchaseOrderItem[];
   totalAmountRp: number;
-  status: "APPROVED_SENT" | "COMPLETED" | "CANCELLED";
+  status: PurchaseOrderStatus;
+  dispatchStatus?: EmailDispatchStatus;
+  dispatchId?: string;
+  approvalId?: string;
+  stockReceiptNote?: string;
   emailDelivered: boolean;
   emailMode: "LIVE_RESEND_API" | "SIMULATED_EMAIL";
   emailMessageText: string;
   notes?: string;
+}
+
+export interface SupplierAlternativeQuote {
+  supplierId: string;
+  supplierName: string;
+  city: string;
+  wholesalePriceRp: number;
+  moq: number;
+  leadTimeDays: number;
+  reliabilityScore: number;
+  minOrderCostRp: number;
+  eligible: boolean;
+  excludedReason?: string;
 }
 
 export interface RestockApprovalPayload {
@@ -123,6 +187,13 @@ export interface RestockApprovalPayload {
   leadTimeDays: number;
   items: PurchaseOrderItem[];
   notes: string;
+  targetBudgetRp?: number;
+  productIds?: string[];
+  supplierSelectionRule?: string;
+  alternatives?: SupplierAlternativeQuote[];
+  daysOfCover?: number | null;
+  projectedGapDays?: number | null;
+  remainingBudgetRp?: number;
 }
 
 export interface DiscountItemPlan {
@@ -151,7 +222,7 @@ export interface LowStockAlertItem {
   productName: string;
   currentStock: number;
   reorderPoint: number;
-  estimatedDaysLeft: number;
+  estimatedDaysLeft: number | null;
   recommendedSupplier: string;
 }
 
@@ -168,14 +239,24 @@ export type ApprovalPayload =
   | DiscountApprovalPayload
   | LowStockAlertApprovalPayload;
 
+export type PendingApprovalStatus =
+  | "PENDING"
+  | "APPROVED"
+  | "EDITED_AND_APPROVED"
+  | "REJECTED"
+  | "SUPERSEDED"
+  | "CANCELLED"
+  | "STALE";
+
 export interface PendingApproval {
   id: string;
+  draftVersion?: number;
   createdAt: string;
   actionType:
     | "CREATE_AND_SEND_PO"
     | "APPLY_DEADSTOCK_DISCOUNT"
     | "SEND_LOW_STOCK_EMAIL";
-  status: "PENDING" | "APPROVED" | "EDITED_AND_APPROVED" | "REJECTED";
+  status: PendingApprovalStatus;
   riskLevel: "MEDIUM" | "HIGH" | "CRITICAL";
   title: string;
   agentReasoning: string;
@@ -191,6 +272,19 @@ export interface PendingApproval {
   resolvedBy?: string;
   resolutionNote?: string;
   resultingPoId?: string;
+  dispatchStatus?: EmailDispatchStatus;
+  dispatchId?: string;
+  idempotencyKey?: string;
+  lastRequestId?: string;
+  planId?: string;
+  sourceRunId?: string;
+  supersedesApprovalId?: string;
+  supersededByApprovalId?: string;
+  revisionReason?: string;
+  revisionChanges?: string[];
+  revisionCount?: number;
+  basisFingerprint?: string;
+  decisionFingerprint?: string;
 }
 
 export interface AuditLogEntry {
@@ -214,6 +308,7 @@ export interface AgentExecutionStep {
     | "TOOL_RESULT"
     | "HITL_GATE"
     | "FINAL_ANSWER";
+  origin?: "GEMINI" | "LOCAL" | "HYBRID" | "SYSTEM";
   title: string;
   detail: string;
   toolName?: string;
@@ -261,16 +356,48 @@ export interface AgentRunRecord {
   id: string;
   createdAt: string;
   userPrompt: string;
-  engineMode: "LIVE_GEMINI_API" | "LOCAL_FALLBACK_ENGINE";
+  engineMode: "LIVE_GEMINI_API" | "LOCAL_FALLBACK_ENGINE" | "HYBRID_FALLBACK";
+  actualExecutionMode?:
+    | "LIVE_GEMINI"
+    | "LOCAL_DETERMINISTIC"
+    | "HYBRID_GEMINI_LOCAL";
+  status?: "COMPLETED" | "PARTIAL" | "FALLBACK_COMPLETED";
   modelName: string;
   interactionId?: string;
+  planId?: string;
+  replanOfApprovalId?: string;
+  fallbackNotice?: string;
+  recoveryHint?: string;
+  durationMs?: number;
+  modelDurationMs?: number;
   steps: AgentExecutionStep[];
   finalReply: string;
   triggeredApprovalIds: string[];
   generatedReportIds?: string[];
 }
 
+export interface ProcessedOperationRecord {
+  operation: string;
+  fingerprint: string;
+  createdAt: string;
+  resultRefId?: string;
+  summary?: Record<string, unknown>;
+}
+
+export interface KasStokInternalMeta {
+  storageMode?: StorageMode;
+  lastResetAt?: string;
+  processedOperations?: Record<string, ProcessedOperationRecord>;
+  rateLimits?: {
+    agentTimestamps: number[];
+    emailTimestamps: number[];
+  };
+}
+
 export interface KasStokDatabase {
+  version?: number;
+  sessionGeneration?: number;
+  meta?: KasStokInternalMeta;
   store: StoreProfile;
   guardrails: GuardrailPolicy;
   products: Product[];

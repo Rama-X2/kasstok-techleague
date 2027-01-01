@@ -1,49 +1,78 @@
 import { NextRequest, NextResponse } from "next/server";
-import { recordManualCashTransaction } from "@/lib/db/store";
+import {
+  buildRuntimeInfo,
+  recordManualCashTransactionInSession,
+  sanitizeDatabaseForClient,
+} from "@/lib/db/store";
+import {
+  attachSessionResponseHeaders,
+  resolveSessionFromRequest,
+} from "@/lib/session";
+import {
+  asBoundedString,
+  asEnumValue,
+  asOptionalVersion,
+  asSafeInteger,
+  readJsonBodyWithLimit,
+  toSafeErrorPayload,
+} from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const session = resolveSessionFromRequest(req);
   try {
-    const body = (await req.json()) as {
-      type?: "IN" | "OUT";
-      category?: string;
-      amountRp?: number;
-      description?: string;
-    };
+    const body = await readJsonBodyWithLimit(req, 32 * 1024);
 
-    const amountRp = Number(body.amountRp);
-    if (
-      (body.type !== "IN" && body.type !== "OUT") ||
-      !Number.isFinite(amountRp) ||
-      amountRp < 1000
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Jenis transaksi harus IN/OUT dan nominal minimal Rp1.000 (tidak boleh negatif).",
-        },
-        { status: 400 }
-      );
-    }
-
-    const result = await recordManualCashTransaction({
-      type: body.type,
-      category: body.category || "Operasional Toko",
-      amountRp,
-      description: body.description || "Pencatatan kas manual",
+    const type = asEnumValue(body.type, ["IN", "OUT"] as const, "type", true)!;
+    const amountRp = asSafeInteger(body.amountRp, {
+      field: "amountRp",
+      required: true,
+      min: 1_000,
+      max: 100_000_000_000,
     });
+    const category =
+      asBoundedString(body.category, {
+        field: "category",
+        required: false,
+        maxLen: 80,
+      }) || "Operasional Toko";
+    const description =
+      asBoundedString(body.description, {
+        field: "description",
+        required: false,
+        maxLen: 300,
+      }) || "Pencatatan kas manual";
+    const confirmReserveBreach = Boolean(body.confirmReserveBreach);
+    const expectedVersion = asOptionalVersion(body.expectedVersion);
 
-    return NextResponse.json(result);
-  } catch (err) {
-    return NextResponse.json(
+    const result = await recordManualCashTransactionInSession(
+      session.sessionId,
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Gagal mencatat transaksi kas.",
-      },
-      { status: 400 }
+        type,
+        category,
+        amountRp,
+        description,
+        confirmReserveBreach,
+        expectedVersion,
+      }
     );
+
+    const res = NextResponse.json({
+      transaction: result.transaction,
+      reserveWarning: result.reserveWarning,
+      cashStatus: result.cashStatus,
+      db: sanitizeDatabaseForClient(result.snapshot.db),
+      version: result.snapshot.version,
+      runtimeInfo: buildRuntimeInfo(result.snapshot),
+    });
+    return attachSessionResponseHeaders(res, req, session);
+  } catch (err) {
+    const mapped = toSafeErrorPayload(err);
+    const res = NextResponse.json(mapped.body, {
+      status: mapped.status,
+      headers: mapped.headers,
+    });
+    return attachSessionResponseHeaders(res, req, session);
   }
 }

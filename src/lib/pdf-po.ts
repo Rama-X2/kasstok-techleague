@@ -1,27 +1,52 @@
 import { PurchaseOrder, StoreProfile } from "@/types/kasstok";
+import { escapeHtml } from "@/lib/validation";
 
 export function formatRp(amount: number): string {
   return `Rp${Math.round(amount).toLocaleString("id-ID")}`;
 }
 
-function escapeHtml(text: string): string {
-  return String(text ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+export function describeDispatchStatusLabel(po: PurchaseOrder): string {
+  const status =
+    po.dispatchStatus ??
+    (po.emailMode === "SIMULATED_EMAIL"
+      ? "SIMULATED"
+      : po.emailDelivered
+        ? "ACCEPTED"
+        : "FAILED");
+  switch (status) {
+    case "ACCEPTED":
+      return "Diterima penyedia Resend (ACCEPTED)";
+    case "SIMULATED":
+      return "Simulasi lokal (tidak dikirim ke email nyata)";
+    case "FAILED":
+      return "Email gagal dikirim (FAILED)";
+    case "UNKNOWN":
+      return "Status email belum pasti (UNKNOWN)";
+    case "PENDING":
+      return "Menunggu pengiriman (PENDING)";
+  }
+}
+
+export interface PrintableOpenResult {
+  opened: boolean;
+  reason?: string;
 }
 
 export function openPrintablePurchaseOrder(
   po: PurchaseOrder,
   store: StoreProfile
-): void {
-  if (typeof window === "undefined") return;
+): PrintableOpenResult {
+  if (typeof window === "undefined") {
+    return { opened: false, reason: "Pratinjau cetak hanya tersedia di peramban." };
+  }
 
   const win = window.open("", "_blank", "width=880,height=920");
   if (!win) {
-    alert("Izinkan pop-up browser untuk membuka dan menyimpan PDF Purchase Order.");
-    return;
+    return {
+      opened: false,
+      reason:
+        "Pop-up pratinjau cetak diblokir oleh peramban. Izinkan pop-up untuk situs ini lalu klik Coba Buka Pratinjau Cetak Lagi (tindakan ini tidak mengulang persetujuan atau debit kas).",
+    };
   }
 
   const rowsHtml = po.items
@@ -44,11 +69,12 @@ export function openPrintablePurchaseOrder(
   <meta charset="UTF-8" />
   <title>${escapeHtml(po.poNumber)} - ${escapeHtml(store.storeName)}</title>
   <style>
+    @page { size: A4; margin: 14mm; }
     body {
       font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
-      color: #18181b;
+      color: #0F172A;
       margin: 0;
-      padding: 40px;
+      padding: 36px;
       background: #ffffff;
     }
     .header {
@@ -189,7 +215,10 @@ export function openPrintablePurchaseOrder(
     <div style="font-size:11px;font-weight:700;letter-spacing:0.05em;color:#52525b;margin-bottom:4px;">CATATAN PENGIRIMAN & VERIFIKASI</div>
     <div>${escapeHtml(po.notes || "-")}</div>
     <div style="margin-top:8px;color:#1e3a8a;font-size:12px;">
-      Disusun oleh Agen Operasional KasStok &bull; Divalidasi oleh ${escapeHtml(po.approvedBy)} &bull; Status Email Resend: ${po.emailDelivered ? "Terkirim" : "Pending"} (${escapeHtml(po.emailMode)})
+      Disusun oleh Agen Operasional KasStok &bull; Divalidasi oleh ${escapeHtml(po.approvedBy)} &bull; Status Email: ${escapeHtml(describeDispatchStatusLabel(po))}
+    </div>
+    <div style="margin-top:6px;color:#52525b;font-size:11.5px;">
+      ${escapeHtml(po.stockReceiptNote || "Pembelian dan penerimaan disimulasikan saat disetujui.")}
     </div>
   </div>
 
@@ -203,4 +232,5 @@ export function openPrintablePurchaseOrder(
   win.document.open();
   win.document.write(html);
   win.document.close();
+  return { opened: true };
 }

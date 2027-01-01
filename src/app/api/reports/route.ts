@@ -1,42 +1,76 @@
 import { NextRequest, NextResponse } from "next/server";
 import { executeAgentTool } from "@/lib/agent/tools";
 import {
-  flushDatabaseToCloud,
-  getDatabase,
-  loadDatabase,
+  buildRuntimeInfo,
+  commitSessionMutation,
+  sanitizeDatabaseForClient,
 } from "@/lib/db/store";
+import {
+  attachSessionResponseHeaders,
+  resolveSessionFromRequest,
+} from "@/lib/session";
+import {
+  asBoundedString,
+  asEnumValue,
+  asOptionalVersion,
+  readJsonBodyWithLimit,
+  toSafeErrorPayload,
+} from "@/lib/validation";
 import { BusinessReportType } from "@/types/kasstok";
 
 export const dynamic = "force-dynamic";
 
+const VALID_REPORT_TYPES: readonly BusinessReportType[] = [
+  "SALES_ORDERS",
+  "INVENTORY_STOCK",
+  "PROCUREMENT_PO",
+  "EXECUTIVE_SUMMARY",
+];
+
 export async function POST(req: NextRequest) {
+  const session = resolveSessionFromRequest(req);
   try {
-    await loadDatabase();
-    const body = (await req.json()) as {
-      reportType?: BusinessReportType;
-      customTitle?: string;
-    };
+    const body = await readJsonBodyWithLimit(req, 32 * 1024);
 
-    const reportType = body.reportType || "EXECUTIVE_SUMMARY";
-    const outcome = executeAgentTool("generate_business_report", {
-      report_type: reportType,
-      custom_title: body.customTitle,
+    const reportType =
+      asEnumValue(
+        body.reportType,
+        VALID_REPORT_TYPES,
+        "reportType",
+        false
+      ) ?? "EXECUTIVE_SUMMARY";
+    const customTitle = asBoundedString(body.customTitle, {
+      field: "customTitle",
+      required: false,
+      maxLen: 140,
     });
+    const expectedVersion = asOptionalVersion(body.expectedVersion);
 
-    await flushDatabaseToCloud();
-    return NextResponse.json({
-      report: outcome.generatedReport,
-      db: getDatabase(),
-    });
-  } catch (err) {
-    return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Gagal menyusun dokumen laporan.",
+    const { result, snapshot } = await commitSessionMutation({
+      sessionId: session.sessionId,
+      expectedVersion,
+      mutate(draft) {
+        const outcome = executeAgentTool(draft, "generate_business_report", {
+          report_type: reportType,
+          custom_title: customTitle || undefined,
+        });
+        return outcome.generatedReport;
       },
-      { status: 400 }
-    );
+    });
+
+    const res = NextResponse.json({
+      report: result,
+      db: sanitizeDatabaseForClient(snapshot.db),
+      version: snapshot.version,
+      runtimeInfo: buildRuntimeInfo(snapshot),
+    });
+    return attachSessionResponseHeaders(res, req, session);
+  } catch (err) {
+    const mapped = toSafeErrorPayload(err);
+    const res = NextResponse.json(mapped.body, {
+      status: mapped.status,
+      headers: mapped.headers,
+    });
+    return attachSessionResponseHeaders(res, req, session);
   }
 }

@@ -1,11 +1,11 @@
 import { GeneratedReport, StoreProfile } from "@/types/kasstok";
+import { escapeCsvCell, escapeHtml, jakartaDateSlug } from "@/lib/validation";
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+function formatJakartaDateHyphen(dateInput?: string | Date): string {
+  const slug = jakartaDateSlug(
+    dateInput ? new Date(dateInput) : new Date()
+  );
+  return `${slug.slice(0, 4)}-${slug.slice(4, 6)}-${slug.slice(6, 8)}`;
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -20,7 +20,6 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 export function downloadBusinessReportCsv(report: GeneratedReport): void {
-  const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const headerLines = [
     [report.title],
     [report.subtitle],
@@ -29,12 +28,14 @@ export function downloadBusinessReportCsv(report: GeneratedReport): void {
     report.columns,
     ...report.rows,
   ];
-  const csv = headerLines.map((row) => row.map(esc).join(",")).join("\n");
+  const csv = headerLines
+    .map((row) => row.map((cell) => escapeCsvCell(cell)).join(","))
+    .join("\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
   const slug = report.reportType.toLowerCase().replace(/_/g, "-");
   triggerBlobDownload(
     blob,
-    `kasstok-laporan-${slug}-${new Date(report.createdAt).toISOString().slice(0, 10)}.csv`
+    `kasstok-laporan-${slug}-${formatJakartaDateHyphen(report.createdAt)}.csv`
   );
 }
 
@@ -45,7 +46,12 @@ export async function downloadBusinessReportOffice(
   const res = await fetch("/api/reports/export", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ format, source: "REPORT", report }),
+    body: JSON.stringify({
+      format,
+      source: "REPORT",
+      reportId: report.id,
+      report,
+    }),
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
@@ -56,7 +62,7 @@ export async function downloadBusinessReportOffice(
   }
   const blob = await res.blob();
   const slug = report.reportType.toLowerCase().replace(/_/g, "-");
-  const datePart = new Date(report.createdAt).toISOString().slice(0, 10);
+  const datePart = formatJakartaDateHyphen(report.createdAt);
   triggerBlobDownload(blob, `kasstok-laporan-${slug}-${datePart}.${format}`);
 }
 
@@ -77,7 +83,7 @@ export async function downloadTableOffice(
     );
   }
   const blob = await res.blob();
-  const datePart = new Date().toISOString().slice(0, 10);
+  const datePart = formatJakartaDateHyphen();
   const nameMap: Record<typeof source, string> = {
     INVENTORY: `kasstok-inventori-gudang-${datePart}.${format}`,
     CASHFLOW: `kasstok-buku-kas-${datePart}.${format}`,
@@ -110,13 +116,17 @@ export async function parseSpreadsheetFile(file: File): Promise<{
 export function openPrintableBusinessReport(
   report: GeneratedReport,
   store: StoreProfile
-): void {
+): { opened: boolean; reason?: string } {
+  if (typeof window === "undefined") {
+    return { opened: false, reason: "Pratinjau cetak hanya tersedia di peramban." };
+  }
   const win = window.open("", "_blank", "width=960,height=780");
   if (!win) {
-    alert(
-      "Pop-up diblokir browser. Izinkan pop-up untuk membuka dokumen PDF laporan."
-    );
-    return;
+    return {
+      opened: false,
+      reason:
+        "Pop-up pratinjau cetak diblokir oleh peramban. Izinkan pop-up untuk situs ini lalu klik Coba Buka Pratinjau Cetak Lagi.",
+    };
   }
 
   const metricsHtml = report.summaryMetrics
@@ -332,4 +342,5 @@ export function openPrintableBusinessReport(
   win.document.open();
   win.document.write(html);
   win.document.close();
+  return { opened: true };
 }

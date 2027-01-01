@@ -2,6 +2,7 @@
 
 import React, { useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowDownLeft,
   ArrowUpRight,
   Calculator,
@@ -13,7 +14,10 @@ import {
   Send,
   Upload,
 } from "lucide-react";
-import { DailyRecapSummary } from "@/lib/daily-recap";
+import {
+  DailyRecapSummary,
+  UNIFIED_SAMPLE_DAILY_CSV,
+} from "@/lib/daily-recap";
 import { formatRp } from "@/lib/pdf-po";
 import {
   downloadTableOffice,
@@ -23,31 +27,33 @@ import {
   CashTransaction,
   KasStokDatabase,
   Product,
+  RuntimeInfo,
+  StockHealthStatus,
 } from "@/types/kasstok";
-
-const TEMPLATE_DAILY_CSV = `sku,qty_sold,channel
-FAS-Koko-L,3,Shopee Mall UMKM
-FAS-Pash-Htm,7,TikTok Shop
-HOM-LunchBox-3S,5,Tokopedia
-ELK-GaN-33W,4,Shopee Mall UMKM
-EXPENSE,125000,Biaya iklan Shopee Ads & packing harian`;
 
 interface CashflowRecapPanelProps {
   transactions: CashTransaction[];
   cashBalanceRp: number;
   minSafeCashReserveRp: number;
+  currentVersion: number;
   onOpenAddCash: () => void;
   onExportCashCsv: () => void;
-  onSendCsvToAgent: (csvText: string) => void;
+  onSendCsvToAgent: (csvText: string, label: string) => void;
   onCommittedRecap: (
     updatedDb: KasStokDatabase,
-    newlyCritical: Product[],
+    updatedVersion: number,
+    updatedRuntimeInfo: RuntimeInfo | undefined,
+    transitionedProducts: Array<{
+      product: Product;
+      previousStatus: StockHealthStatus;
+    }>,
     summaryText: string
   ) => void;
+  onConflictReload: (message: string) => Promise<void>;
 }
 
 function downloadTemplateCsv(): void {
-  const blob = new Blob(["\uFEFF" + TEMPLATE_DAILY_CSV], {
+  const blob = new Blob(["\uFEFF" + UNIFIED_SAMPLE_DAILY_CSV], {
     type: "text/csv;charset=utf-8;",
   });
   const url = URL.createObjectURL(blob);
@@ -60,19 +66,38 @@ function downloadTemplateCsv(): void {
   URL.revokeObjectURL(url);
 }
 
+function makeRecapIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return `RCP-${crypto.randomUUID().slice(0, 12).toUpperCase()}`;
+  }
+  return `RCP-${Date.now()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+}
+
+function formatSignedRp(val: number): string {
+  const rounded = Math.round(val);
+  if (rounded < 0) return `-${formatRp(Math.abs(rounded))}`;
+  if (rounded > 0) return `+${formatRp(rounded)}`;
+  return formatRp(0);
+}
+
 export function CashflowRecapPanel({
   transactions,
   cashBalanceRp,
   minSafeCashReserveRp,
+  currentVersion,
   onOpenAddCash,
   onExportCashCsv,
   onSendCsvToAgent,
   onCommittedRecap,
+  onConflictReload,
 }: CashflowRecapPanelProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const previewSeqRef = useRef(0);
+  const activeBookKeyRef = useRef<string | null>(null);
+
   const [ledgerFilter, setLedgerFilter] = useState<"ALL" | "IN" | "OUT">("ALL");
   const [txSearch, setTxSearch] = useState("");
-  const [csvText, setCsvText] = useState(TEMPLATE_DAILY_CSV);
+  const [csvText, setCsvText] = useState(UNIFIED_SAMPLE_DAILY_CSV);
   const [csvLabel, setCsvLabel] = useState("Rekap Harian Marketplace");
   const [preview, setPreview] = useState<DailyRecapSummary | null>(null);
   const [isCalculating, setIsCalculating] = useState(false);
@@ -89,6 +114,11 @@ export function CashflowRecapPanel({
   const netFlowRp = totalInRp - totalOutRp;
   const maxBarRp = Math.max(1, totalInRp, totalOutRp);
 
+  const reserveBreached = cashBalanceRp < minSafeCashReserveRp;
+  const reserveDeficitRp = reserveBreached
+    ? minSafeCashReserveRp - cashBalanceRp
+    : 0;
+
   const filteredTx = transactions.filter((t) => {
     const q = txSearch.trim().toLowerCase();
     if (
@@ -104,9 +134,18 @@ export function CashflowRecapPanel({
     return true;
   });
 
+  const invalidatePreview = () => {
+    previewSeqRef.current += 1;
+    activeBookKeyRef.current = null;
+    setPreview(null);
+    setLocalError(null);
+  };
+
   const handleCalculatePreview = async (overrideCsv?: string) => {
     const raw = (overrideCsv ?? csvText).trim();
     if (!raw) return;
+    const reqId = ++previewSeqRef.current;
+    activeBookKeyRef.current = null;
     setLocalError(null);
     setIsCalculating(true);
     try {
@@ -116,24 +155,32 @@ export function CashflowRecapPanel({
         body: JSON.stringify({ csvContent: raw, commit: false }),
       });
       const data = await res.json();
+      // Ignore stale responses if user edited text or started a newer request
+      if (reqId !== previewSeqRef.current) return;
       if (!res.ok) {
         throw new Error(data.error || "Gagal menghitung kalkulasi CSV.");
       }
       setPreview(data.summary);
+      if (data.summary?.isValid) {
+        activeBookKeyRef.current = makeRecapIdempotencyKey();
+      }
     } catch (err) {
+      if (reqId !== previewSeqRef.current) return;
       setLocalError(
         err instanceof Error ? err.message : "Gagal membaca berkas CSV."
       );
       setPreview(null);
     } finally {
-      setIsCalculating(false);
+      if (reqId === previewSeqRef.current) {
+        setIsCalculating(false);
+      }
     }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setLocalError(null);
+    invalidatePreview();
     setIsCalculating(true);
     try {
       const parsed = await parseSpreadsheetFile(file);
@@ -187,7 +234,9 @@ export function CashflowRecapPanel({
   };
 
   const handleBookRecap = async () => {
-    if (!csvText.trim()) return;
+    if (!csvText.trim() || !preview?.isValid || isBooking) return;
+    const bookKey = activeBookKeyRef.current || makeRecapIdempotencyKey();
+    activeBookKeyRef.current = bookKey;
     setLocalError(null);
     setIsBooking(true);
     try {
@@ -198,17 +247,34 @@ export function CashflowRecapPanel({
           csvContent: csvText,
           commit: true,
           label: csvLabel,
+          expectedVersion: currentVersion,
+          idempotencyKey: bookKey,
         }),
       });
       const data = await res.json();
+      if (res.status === 409) {
+        await onConflictReload(
+          data.error ||
+            "Versi data telah berubah sebelum rekap dibukukan. Data dimuat ulang."
+        );
+        invalidatePreview();
+        return;
+      }
       if (!res.ok) {
+        if (data.summary) {
+          setPreview(data.summary);
+        }
         throw new Error(data.error || "Gagal membukukan rekap CSV.");
       }
-      setPreview(null);
+      invalidatePreview();
       onCommittedRecap(
         data.db,
-        data.newlyCriticalProducts || [],
-        `Rekap CSV (${data.recapRef}) dibukukan! Omzet +${formatRp(data.summary.grossRevenueRp)}, Biaya -${formatRp(data.summary.totalExpensesRp)}, Laba Kotor ${formatRp(data.summary.grossProfitRp)} (${data.summary.grossMarginPercent}%).`
+        data.version ?? currentVersion + 1,
+        data.runtimeInfo,
+        data.transitionedProducts || [],
+        data.alreadyBooked
+          ? `Rekap (${data.recapRef}) sudah pernah dibukukan sebelumnya (pembukuan ganda dicegah).`
+          : `Rekap (${data.recapRef}) dibukukan: ${data.summary.totalUnitsSold} unit, Omzet +${formatRp(data.summary.grossRevenueRp)}, HPP standar ${formatRp(data.summary.totalCogsRp)}, Laba Kotor ${formatRp(data.summary.grossProfitRp)} (${data.summary.grossMarginPercent}%), Biaya -${formatRp(data.summary.totalExpensesRp)}.`
       );
     } catch (err) {
       setLocalError(
@@ -224,73 +290,72 @@ export function CashflowRecapPanel({
       {/* Row 1: Cashflow Financial Summary & Visual Comparison Bar */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:col-span-7">
-          <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-              <span>Kas Masuk</span>
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                <ArrowDownLeft className="h-3.5 w-3.5" />
+          <div className="ks-card p-3.5 sm:p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
+              <span>Kas masuk</span>
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#1D4ED8]">
+                <ArrowDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
             </div>
-            <div className="mt-2 text-base font-extrabold tracking-tight text-blue-700 tabular-nums sm:text-xl">
+            <div className="mt-2 text-lg font-bold tracking-tight text-[#047857] tabular-nums sm:text-2xl">
               +{formatRp(totalInRp)}
             </div>
-            <div className="mt-1 text-[10.5px] text-slate-500 sm:text-[11px]">
-              Penjualan, CSV &amp; settlement
+            <div className="mt-1 text-xs text-[#475569]">
+              Penjualan, rekap &amp; pencairan
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:p-4">
-            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-              <span>Kas Keluar</span>
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
-                <ArrowUpRight className="h-3.5 w-3.5" />
+          <div className="ks-card p-3.5 sm:p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
+              <span>Kas keluar</span>
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-rose-50 text-[#B91C1C]">
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               </span>
             </div>
-            <div className="mt-2 text-base font-extrabold tracking-tight text-rose-600 tabular-nums sm:text-xl">
+            <div className="mt-2 text-lg font-bold tracking-tight text-[#B91C1C] tabular-nums sm:text-2xl">
               -{formatRp(totalOutRp)}
             </div>
-            <div className="mt-1 text-[10.5px] text-slate-500 sm:text-[11px]">
+            <div className="mt-1 text-xs text-[#475569]">
               PO pengadaan &amp; operasional
             </div>
           </div>
 
-          <div className="col-span-2 rounded-2xl border border-slate-300/75 bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)] sm:col-span-1 sm:p-4">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:text-[11px]">
-              Arus Kas Bersih
+          <div className="ks-card col-span-2 p-3.5 sm:col-span-1 sm:p-4">
+            <div className="text-xs font-semibold text-[#475569]">
+              Arus kas bersih
             </div>
             <div
-              className={`mt-2 text-base font-extrabold tracking-tight tabular-nums sm:text-xl ${
-                netFlowRp >= 0 ? "text-slate-900" : "text-rose-600"
+              className={`mt-2 text-lg font-bold tracking-tight tabular-nums sm:text-2xl ${
+                netFlowRp >= 0 ? "text-[#0F172A]" : "text-[#B91C1C]"
               }`}
             >
-              {netFlowRp >= 0 ? "+" : ""}
-              {formatRp(netFlowRp)}
+              {formatSignedRp(netFlowRp)}
             </div>
-            <div className="mt-1 text-[10.5px] text-slate-500 sm:text-[11px]">
+            <div className="mt-1 text-xs text-[#475569]">
               {transactions.length} transaksi tercatat
             </div>
           </div>
         </div>
 
         {/* Visual Bar Comparison */}
-        <div className="rounded-2xl border border-slate-300/75 bg-white p-4 shadow-[0_1px_3px_rgba(15,23,42,0.06)] lg:col-span-5">
-          <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            <span>Perbandingan Arus Kas</span>
-            <span className="font-bold text-slate-800 tabular-nums">
+        <div className="ks-card p-4 lg:col-span-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#475569]">
+            <span>Perbandingan arus kas</span>
+            <span className="font-bold text-[#0F172A] tabular-nums">
               Saldo: {formatRp(cashBalanceRp)}
             </span>
           </div>
           <div className="mt-3 space-y-2.5 text-xs tabular-nums">
             <div>
-              <div className="mb-1 flex justify-between text-[11px]">
-                <span className="font-semibold text-slate-700">Kas Masuk</span>
-                <span className="font-bold text-blue-700">
+              <div className="mb-1 flex justify-between text-xs">
+                <span className="font-semibold text-[#0F172A]">Kas masuk</span>
+                <span className="font-bold text-[#1D4ED8]">
                   {formatRp(totalInRp)}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
                 <div
-                  className="h-full rounded-full bg-blue-600"
+                  className="h-full rounded-full bg-[#1D4ED8]"
                   style={{
                     width: `${Math.max(4, Math.round((totalInRp / maxBarRp) * 100))}%`,
                   }}
@@ -299,15 +364,15 @@ export function CashflowRecapPanel({
             </div>
 
             <div>
-              <div className="mb-1 flex justify-between text-[11px]">
-                <span className="font-semibold text-slate-700">Kas Keluar</span>
-                <span className="font-bold text-amber-700">
+              <div className="mb-1 flex justify-between text-xs">
+                <span className="font-semibold text-[#0F172A]">Kas keluar</span>
+                <span className="font-bold text-[#92400E]">
                   {formatRp(totalOutRp)}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
                 <div
-                  className="h-full rounded-full bg-amber-500"
+                  className="h-full rounded-full bg-amber-600"
                   style={{
                     width: `${Math.max(4, Math.round((totalOutRp / maxBarRp) * 100))}%`,
                   }}
@@ -315,12 +380,28 @@ export function CashflowRecapPanel({
               </div>
             </div>
 
-            <div className="pt-0.5 text-[11px] text-slate-500">
-              Cadangan kas aman terjaga:{" "}
-              <strong className="text-slate-800">
-                {formatRp(minSafeCashReserveRp)}
-              </strong>
-            </div>
+            {reserveBreached ? (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-[#B91C1C]"
+              >
+                Peringatan: saldo berada di bawah cadangan minimum{" "}
+                {formatRp(minSafeCashReserveRp)} (defisit{" "}
+                {formatRp(reserveDeficitRp)}).
+              </div>
+            ) : (
+              <div className="pt-0.5 text-xs text-[#475569]">
+                Cadangan kas aman: minimum{" "}
+                <strong className="text-[#0F172A]">
+                  {formatRp(minSafeCashReserveRp)}
+                </strong>
+                , ruang belanja{" "}
+                <strong className="text-[#047857]">
+                  {formatRp(Math.max(0, cashBalanceRp - minSafeCashReserveRp))}
+                </strong>
+                .
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -330,10 +411,14 @@ export function CashflowRecapPanel({
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 bg-slate-50/90 px-4 py-3.5 sm:px-5">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Unggah &amp; Kalkulasi Rekap Penjualan / Kas Harian (Excel .xlsx &amp; CSV)
+              Unggah &amp; Kalkulasi Rekap Penjualan / Kas Harian (Excel .xlsx
+              &amp; CSV)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Unggah berkas Microsoft Excel (<code>.xlsx</code>) atau <code>.csv</code> harian dari marketplace untuk menghitung Omzet, HPP, Laba Kotor, Biaya Operasional, lalu bukukan ke Kas + Stok + Order.
+              Unggah berkas Microsoft Excel (<code>.xlsx</code>) atau{" "}
+              <code>.csv</code> harian (maks. 3 MB, nilai statis) untuk
+              menghitung Omzet, HPP standar, Laba Kotor, Biaya Operasional, lalu
+              bukukan secara atomik.
             </p>
           </div>
 
@@ -356,9 +441,10 @@ export function CashflowRecapPanel({
             <button
               type="button"
               onClick={() => {
-                setCsvText(TEMPLATE_DAILY_CSV);
+                invalidatePreview();
+                setCsvText(UNIFIED_SAMPLE_DAILY_CSV);
                 setCsvLabel("Contoh Rekap Harian");
-                handleCalculatePreview(TEMPLATE_DAILY_CSV);
+                handleCalculatePreview(UNIFIED_SAMPLE_DAILY_CSV);
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
             >
@@ -394,7 +480,10 @@ export function CashflowRecapPanel({
             <textarea
               rows={7}
               value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
+              onChange={(e) => {
+                setCsvText(e.target.value);
+                invalidatePreview();
+              }}
               className="mt-1.5 w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-800 focus:border-blue-600 focus:bg-white focus:outline-none"
             />
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -413,7 +502,10 @@ export function CashflowRecapPanel({
               </button>
             </div>
             {localError && (
-              <div className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              <div
+                role="alert"
+                className="mt-2 break-words rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-medium text-[#B91C1C]"
+              >
                 {localError}
               </div>
             )}
@@ -425,116 +517,175 @@ export function CashflowRecapPanel({
               <div className="flex h-full min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center">
                 <Calculator className="mb-2 h-6 w-6 text-slate-400" />
                 <div className="text-xs font-bold text-slate-700">
-                  Klik &ldquo;Hitung Kalkulasi&rdquo; atau &ldquo;Unggah Excel /
-                  CSV&rdquo;
+                  Klik &quot;Hitung Kalkulasi&quot; atau &quot;Unggah Excel /
+                  CSV&quot;
                 </div>
                 <p className="mt-1 max-w-sm text-[11px] text-slate-500">
-                  Sistem akan otomatis menghitung Omzet Kotor, HPP Modal, Laba
-                  Kotor (%), Biaya Operasional, serta mengecek produk yang
-                  stoknya jatuh di bawah batas minimal.
+                  Sistem memvalidasi seluruh baris secara ketat (tidak ada
+                  pembukuan parsial) dan menghitung Omzet, HPP standar, Laba
+                  Kotor (%), serta dampak stok kumulatif per produk.
                 </p>
               </div>
             ) : (
               <div className="space-y-3.5 rounded-xl border border-blue-200 bg-blue-50/40 p-4">
-                <div className="grid grid-cols-2 gap-2.5 tabular-nums sm:grid-cols-4">
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-slate-400">
-                      Omzet Harian
+                {preview.errors.length > 0 && (
+                  <div className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-xs text-rose-900">
+                    <div className="flex items-center gap-1.5 font-bold text-rose-800">
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                      <span>
+                        Ditemukan {preview.errors.length} Kesalahan Validasi
+                        (Pembukuan Diblokir)
+                      </span>
                     </div>
-                    <div className="mt-0.5 text-sm font-extrabold text-blue-700">
+                    <ul className="mt-1.5 list-inside list-disc space-y-1 text-[11px]">
+                      {preview.errors.map((err, idx) => (
+                        <li key={idx}>
+                          <strong className="font-mono">
+                            Baris {err.lineNumber}:
+                          </strong>{" "}
+                          {err.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5 tabular-nums sm:grid-cols-4">
+                  <div className="rounded-xl border border-[#D7E0EB] bg-white p-2.5">
+                    <div className="text-xs font-semibold text-[#475569]">
+                      Omzet harian
+                    </div>
+                    <div className="mt-0.5 text-sm font-bold text-[#1D4ED8]">
                       {formatRp(preview.grossRevenueRp)}
                     </div>
-                    <div className="text-[10px] text-slate-500">
+                    <div className="text-xs text-[#475569]">
                       {preview.totalUnitsSold} unit terjual
                     </div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-slate-400">
-                      Total HPP Modal
+                  <div className="rounded-xl border border-[#D7E0EB] bg-white p-2.5">
+                    <div className="text-xs font-semibold text-[#475569]">
+                      HPP standar
                     </div>
-                    <div className="mt-0.5 text-sm font-bold text-slate-800">
+                    <div className="mt-0.5 text-sm font-bold text-[#0F172A]">
                       {formatRp(preview.totalCogsRp)}
                     </div>
-                    <div className="text-[10px] text-slate-500">
-                      {preview.salesRows.length} SKU cocok
+                    <div className="text-xs text-[#475569]">
+                      {preview.salesRows.length} baris valid
                     </div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-slate-400">
-                      Laba Kotor
+                  <div className="rounded-xl border border-[#D7E0EB] bg-white p-2.5">
+                    <div className="text-xs font-semibold text-[#475569]">
+                      Laba kotor
                     </div>
-                    <div className="mt-0.5 text-sm font-extrabold text-slate-900">
-                      {formatRp(preview.grossProfitRp)}
+                    <div
+                      className={`mt-0.5 text-sm font-bold ${
+                        preview.grossProfitRp >= 0
+                          ? "text-[#047857]"
+                          : "text-[#B91C1C]"
+                      }`}
+                    >
+                      {formatSignedRp(preview.grossProfitRp)}
                     </div>
-                    <div className="text-[10px] font-semibold text-blue-700">
+                    <div
+                      className={`text-xs font-semibold ${
+                        preview.grossMarginPercent >= 0
+                          ? "text-[#1D4ED8]"
+                          : "text-[#B91C1C]"
+                      }`}
+                    >
                       Margin {preview.grossMarginPercent}%
                     </div>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <div className="text-[10px] font-bold uppercase text-slate-400">
-                      Biaya Ops
+                  <div className="rounded-xl border border-[#D7E0EB] bg-white p-2.5">
+                    <div className="text-xs font-semibold text-[#475569]">
+                      Biaya ops
                     </div>
-                    <div className="mt-0.5 text-sm font-bold text-amber-800">
+                    <div className="mt-0.5 text-sm font-bold text-[#92400E]">
                       -{formatRp(preview.totalExpensesRp)}
                     </div>
-                    <div className="text-[10px] text-slate-500">
-                      Net: {formatRp(preview.netCashflowRp)}
+                    <div
+                      className={`text-xs font-semibold ${
+                        preview.netCashflowRp >= 0
+                          ? "text-[#0F172A]"
+                          : "text-[#B91C1C]"
+                      }`}
+                    >
+                      Net: {formatSignedRp(preview.netCashflowRp)}
                     </div>
                   </div>
                 </div>
 
-                <div className="max-h-40 overflow-auto rounded-xl border border-slate-200 bg-white">
-                  <table className="w-full text-left text-[11px] tabular-nums">
-                    <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
-                      <tr>
-                        <th className="px-2.5 py-1.5">SKU / Produk</th>
-                        <th className="px-2.5 py-1.5 text-center">Terjual</th>
-                        <th className="px-2.5 py-1.5 text-center">Stok Baru</th>
-                        <th className="px-2.5 py-1.5 text-right">Laba</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {preview.salesRows.map((r, i) => (
-                        <tr key={`${r.sku}-${i}`}>
-                          <td className="px-2.5 py-1.5 font-medium text-slate-900">
-                            {r.productName}{" "}
-                            <span className="font-mono text-[10px] text-slate-400">
-                              ({r.channel})
-                            </span>
-                          </td>
-                          <td className="px-2.5 py-1.5 text-center font-bold">
-                            -{r.qtySold}
-                          </td>
-                          <td className="px-2.5 py-1.5 text-center">
-                            {r.stockBefore} &rarr;{" "}
-                            <strong
-                              className={
-                                r.becomesUrgent
-                                  ? "text-rose-700"
-                                  : "text-slate-900"
-                              }
-                            >
-                              {r.projectedStockAfter}
-                            </strong>
-                            {r.becomesUrgent && (
-                              <span className="ml-1 rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-700">
-                                KRITIS
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-2.5 py-1.5 text-right font-bold text-blue-700">
-                            +{formatRp(r.profitRp)}
-                          </td>
+                {preview.salesRows.length > 0 && (
+                  <div className="max-h-40 overflow-auto rounded-xl border border-slate-200 bg-white">
+                    <table className="w-full text-left text-[11px] tabular-nums">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
+                        <tr>
+                          <th className="px-2.5 py-1.5">SKU / Kanal</th>
+                          <th className="px-2.5 py-1.5 text-center">Terjual</th>
+                          <th className="px-2.5 py-1.5 text-center">
+                            Proyeksi Stok
+                          </th>
+                          <th className="px-2.5 py-1.5 text-right">Laba</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {preview.salesRows.map((r, i) => (
+                          <tr key={`${r.sku}-${r.lineNumber}-${i}`}>
+                            <td className="px-2.5 py-1.5 font-medium text-slate-900">
+                              {r.productName}{" "}
+                              <span className="font-mono text-[10px] text-slate-400">
+                                ({r.channel})
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-center font-bold">
+                              -{r.qtySold}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-center">
+                              {r.stockBefore} &rarr;{" "}
+                              <strong
+                                className={
+                                  r.projectedStockAfter < 0 || r.becomesUrgent
+                                    ? "text-rose-700"
+                                    : "text-slate-900"
+                                }
+                              >
+                                {r.projectedStockAfter}
+                              </strong>
+                              {r.projectedStockAfter < 0 ? (
+                                <span className="ml-1 rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-700">
+                                  OVERSELL
+                                </span>
+                              ) : r.becomesUrgent ? (
+                                <span className="ml-1 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800">
+                                  ROP
+                                </span>
+                              ) : null}
+                            </td>
+                            <td
+                              className={`px-2.5 py-1.5 text-right font-bold ${
+                                r.profitRp >= 0
+                                  ? "text-[#047857]"
+                                  : "text-[#B91C1C]"
+                              }`}
+                            >
+                              {formatSignedRp(r.profitRp)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="space-y-0.5 text-[10.5px] text-slate-600">
+                  <div>{preview.syntheticBuyerAssumptionNote}</div>
+                  <div>{preview.costBasisNote}</div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={isBooking}
+                    disabled={isBooking || !preview.isValid}
                     onClick={handleBookRecap}
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50"
                   >
@@ -545,8 +696,9 @@ export function CashflowRecapPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSendCsvToAgent(csvText)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50"
+                    disabled={!preview.isValid}
+                    onClick={() => onSendCsvToAgent(csvText, csvLabel)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
                   >
                     <Send className="h-3.5 w-3.5 text-blue-600" />
                     Analisis di Agen AI
@@ -642,106 +794,108 @@ export function CashflowRecapPanel({
           {filteredTx.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
               Tidak ada transaksi kas yang cocok dengan filter atau kata kunci{" "}
-              <strong className="text-slate-700">&ldquo;{txSearch}&rdquo;</strong>.
+              <strong className="text-slate-700">&quot;{txSearch}&quot;</strong>.
             </div>
           ) : (
             <>
-          {/* Mobile Ledger Cards */}
-          <div className="space-y-2.5 md:hidden">
-            {filteredTx.map((tx) => (
-              <div
-                key={tx.id}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900">
-                      {tx.category}
-                    </div>
-                    <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
-                      {tx.description}
-                    </div>
-                  </div>
-                  <div
-                    className={`shrink-0 text-xs font-extrabold tabular-nums ${
-                      tx.type === "IN" ? "text-blue-700" : "text-rose-600"
-                    }`}
-                  >
-                    {tx.type === "IN" ? "+" : "-"}
-                    {formatRp(tx.amountRp)}
-                  </div>
-                </div>
-                <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
-                  <span className="font-mono">
-                    {new Date(tx.timestamp).toLocaleString("id-ID")}
-                  </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 font-mono font-bold ${
-                      tx.type === "IN"
-                        ? "bg-blue-50 text-blue-700"
-                        : "bg-amber-50 text-amber-800"
-                    }`}
-                  >
-                    {tx.type === "IN" ? "MASUK" : "KELUAR"}
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Desktop Ledger Table */}
-          <div className="hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-3.5 py-2.5">Waktu</th>
-                  <th className="px-3.5 py-2.5">Kategori &amp; Keterangan</th>
-                  <th className="px-3.5 py-2.5">Referensi</th>
-                  <th className="px-3.5 py-2.5 text-center">Jenis</th>
-                  <th className="px-3.5 py-2.5 text-right">Nominal</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
+              {/* Mobile Ledger Cards */}
+              <div className="space-y-2.5 md:hidden">
                 {filteredTx.map((tx) => (
-                  <tr key={tx.id} className="hover:bg-slate-50/80">
-                    <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
-                      {new Date(tx.timestamp).toLocaleString("id-ID")}
-                    </td>
-                    <td className="px-3.5 py-3">
-                      <div className="font-semibold text-slate-900">
-                        {tx.category}
+                  <div
+                    key={tx.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          {tx.category}
+                        </div>
+                        <div className="mt-0.5 text-[11px] leading-snug text-slate-500">
+                          {tx.description}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {tx.description}
+                      <div
+                        className={`shrink-0 text-xs font-extrabold tabular-nums ${
+                          tx.type === "IN" ? "text-blue-700" : "text-rose-600"
+                        }`}
+                      >
+                        {tx.type === "IN" ? "+" : "-"}
+                        {formatRp(tx.amountRp)}
                       </div>
-                    </td>
-                    <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
-                      {tx.referenceId || tx.id}
-                    </td>
-                    <td className="px-3.5 py-3 text-center">
+                    </div>
+                    <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+                      <span className="font-mono">
+                        {new Date(tx.timestamp).toLocaleString("id-ID")}
+                      </span>
                       <span
-                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                        className={`rounded px-1.5 py-0.5 font-mono font-bold ${
                           tx.type === "IN"
-                            ? "border-blue-200 bg-blue-50 text-blue-700"
-                            : "border-amber-200 bg-amber-50 text-amber-800"
+                            ? "bg-blue-50 text-blue-700"
+                            : "bg-amber-50 text-amber-800"
                         }`}
                       >
                         {tx.type === "IN" ? "MASUK" : "KELUAR"}
                       </span>
-                    </td>
-                    <td
-                      className={`px-3.5 py-3 text-right font-bold tabular-nums ${
-                        tx.type === "IN" ? "text-blue-700" : "text-rose-600"
-                      }`}
-                    >
-                      {tx.type === "IN" ? "+" : "-"}
-                      {formatRp(tx.amountRp)}
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </div>
+
+              {/* Desktop Ledger Table */}
+              <div className="hidden overflow-x-auto rounded-xl border border-slate-200 md:block">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="px-3.5 py-2.5">Waktu</th>
+                      <th className="px-3.5 py-2.5">
+                        Kategori &amp; Keterangan
+                      </th>
+                      <th className="px-3.5 py-2.5">Referensi</th>
+                      <th className="px-3.5 py-2.5 text-center">Jenis</th>
+                      <th className="px-3.5 py-2.5 text-right">Nominal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {filteredTx.map((tx) => (
+                      <tr key={tx.id} className="hover:bg-slate-50/80">
+                        <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
+                          {new Date(tx.timestamp).toLocaleString("id-ID")}
+                        </td>
+                        <td className="px-3.5 py-3">
+                          <div className="font-semibold text-slate-900">
+                            {tx.category}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {tx.description}
+                          </div>
+                        </td>
+                        <td className="px-3.5 py-3 font-mono text-[11px] text-slate-500">
+                          {tx.referenceId || tx.id}
+                        </td>
+                        <td className="px-3.5 py-3 text-center">
+                          <span
+                            className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                              tx.type === "IN"
+                                ? "border-blue-200 bg-blue-50 text-blue-700"
+                                : "border-amber-200 bg-amber-50 text-amber-800"
+                            }`}
+                          >
+                            {tx.type === "IN" ? "MASUK" : "KELUAR"}
+                          </span>
+                        </td>
+                        <td
+                          className={`px-3.5 py-3 text-right font-bold tabular-nums ${
+                            tx.type === "IN" ? "text-blue-700" : "text-rose-600"
+                          }`}
+                        >
+                          {tx.type === "IN" ? "+" : "-"}
+                          {formatRp(tx.amountRp)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </>
           )}
         </div>
