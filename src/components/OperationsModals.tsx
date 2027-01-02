@@ -437,6 +437,7 @@ interface EditProductModalProps {
     costPriceRp: number;
     sellingPriceRp: number;
     unit: string;
+    endActivePromo?: boolean;
   }) => Promise<ModalSubmitResult>;
 }
 
@@ -456,20 +457,63 @@ export function EditProductModal({
   const [costPriceRp, setCostPriceRp] = useState(product.costPriceRp);
   const [sellingPriceRp, setSellingPriceRp] = useState(product.sellingPriceRp);
   const [unit, setUnit] = useState(product.unit);
+  const [activeDiscountPct, setActiveDiscountPct] = useState(
+    product.activeDiscountPercent
+  );
   const [saving, setSaving] = useState(false);
+  const [endingPromo, setEndingPromo] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const unitProfitRp = sellingPriceRp - costPriceRp;
+  const effectivePromoPriceRp =
+    activeDiscountPct > 0
+      ? Math.round(sellingPriceRp * (1 - activeDiscountPct / 100))
+      : sellingPriceRp;
+  const promoViolatesHpp =
+    activeDiscountPct > 0 && effectivePromoPriceRp <= costPriceRp;
+
+  const unitProfitRp = effectivePromoPriceRp - costPriceRp;
   const estMarginPct =
-    sellingPriceRp > 0
-      ? Number(((unitProfitRp / sellingPriceRp) * 100).toFixed(1))
+    effectivePromoPriceRp > 0
+      ? Number(((unitProfitRp / effectivePromoPriceRp) * 100).toFixed(1))
       : 0;
+
+  const handleEndPromoExplicitly = async () => {
+    setFormError(null);
+    setEndingPromo(true);
+    try {
+      const res = await onSubmit({
+        productId: product.id,
+        name: product.name,
+        category: product.category,
+        reorderPoint: product.reorderPoint,
+        optimalStock: product.optimalStock,
+        dailySalesVelocity: product.dailySalesVelocity,
+        costPriceRp: product.costPriceRp,
+        sellingPriceRp: product.sellingPriceRp,
+        unit: product.unit,
+        endActivePromo: true,
+      });
+      if (res.ok) {
+        setActiveDiscountPct(0);
+      } else {
+        setFormError(res.error || "Gagal mengakhiri promo aktif.");
+      }
+    } finally {
+      setEndingPromo(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (!name.trim()) {
       setFormError("Nama produk wajib diisi.");
+      return;
+    }
+    if (promoViolatesHpp) {
+      setFormError(
+        `Promo aktif ${activeDiscountPct}% menghasilkan harga promo Rp${effectivePromoPriceRp.toLocaleString("id-ID")} yang <= HPP Rp${costPriceRp.toLocaleString("id-ID")}. Akhiri promo aktif secara eksplisit terlebih dahulu.`
+      );
       return;
     }
     setSaving(true);
@@ -657,8 +701,45 @@ export function EditProductModal({
           </div>
         </div>
 
+        {activeDiscountPct > 0 && (
+          <div
+            className={`rounded-xl border p-3 text-xs tabular-nums ${
+              promoViolatesHpp
+                ? "border-rose-300 bg-rose-50 text-[#B91C1C]"
+                : "border-amber-300 bg-amber-50 text-[#92400E]"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <strong>Promo aktif -{activeDiscountPct}%</strong> &rarr; harga
+                promo{" "}
+                <strong className="whitespace-nowrap">
+                  Rp{effectivePromoPriceRp.toLocaleString("id-ID")}
+                </strong>
+                {promoViolatesHpp && (
+                  <span>
+                    {" "}
+                    (melanggar HPP Rp{costPriceRp.toLocaleString("id-ID")})
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={endingPromo || saving}
+                onClick={handleEndPromoExplicitly}
+                className="min-h-[36px] rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-xs font-bold text-[#92400E] hover:bg-amber-100 disabled:opacity-50"
+              >
+                {endingPromo ? "Mengakhiri..." : "Akhiri Promo Aktif Dulu"}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-[#EFF6FF] px-3.5 py-2.5 text-xs text-[#0F172A] tabular-nums">
-          <span>Estimasi margin kotor (HPP standar)</span>
+          <span>
+            Estimasi margin kotor{" "}
+            {activeDiscountPct > 0 ? `(setelah promo -${activeDiscountPct}%)` : "(HPP standar)"}
+          </span>
           <strong
             className={
               unitProfitRp <= 0
@@ -683,7 +764,7 @@ export function EditProductModal({
           </button>
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || endingPromo || promoViolatesHpp}
             className="min-h-[44px] rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white hover:bg-[#1E40AF] disabled:opacity-50"
           >
             {saving ? "Menyimpan..." : "Simpan Perubahan"}

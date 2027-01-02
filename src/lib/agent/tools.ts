@@ -18,9 +18,11 @@ import {
   KasStokDatabase,
   LowStockAlertItem,
   PendingApproval,
+  ProcurementPlanRecord,
   PurchaseOrder,
   PurchaseOrderItem,
   PurchaseOrderStatus,
+  RiskEscalationConfirmation,
 } from "@/types/kasstok";
 import { calculateDailyCsvRecap } from "@/lib/daily-recap";
 import {
@@ -36,12 +38,15 @@ import {
   computeUnitEconomics,
   evaluateDiscountPolicy,
   evaluatePoPolicy,
+  resolvePlanApprovalContext,
   RestockSimulationResult,
   simulateRestockPlanPure,
+  validateRiskEscalationConfirmation,
 } from "./policy";
 import {
   assertSyntheticDemoEmail,
   BusinessRuleError,
+  formatJakartaDate,
   jakartaDateSlug,
   makeUniqueId,
   StoreConflictError,
@@ -340,14 +345,65 @@ export const AGENT_TOOL_DECLARATIONS = [
 
 export interface ToolExecutionContext {
   planId?: string;
+  rootPlanId?: string;
+  parentPlanId?: string;
   sourceRunId?: string;
   explicitCeilingRp?: number | null;
+  draftCeilingRp?: number | null;
   planAlreadyCommittedRp?: number;
+  planPaidSpendRp?: number;
+  enforcedProductIds?: string[];
   supersedeApprovalId?: string;
   revisionReason?: string;
   revisionChanges?: string[];
   lastSimulation?: RestockSimulationResult;
   rawCsvFromServer?: string;
+}
+
+function upsertProcurementPlanRecord(
+  db: KasStokDatabase,
+  params: {
+    planId: string;
+    rootPlanId?: string;
+    parentPlanId?: string;
+    targetBudgetRp: number | null;
+    ceilingSource: "EXPLICIT_OWNER" | "CASH_ROOM";
+    productIds: string[];
+    approvalId?: string;
+    incrementRevision?: boolean;
+  }
+): ProcurementPlanRecord {
+  if (!db.procurementPlans) {
+    db.procurementPlans = {};
+  }
+  const now = new Date().toISOString();
+  const existing = db.procurementPlans[params.planId];
+  if (existing) {
+    existing.updatedAt = now;
+    if (params.approvalId && !existing.approvalIds.includes(params.approvalId)) {
+      existing.approvalIds.push(params.approvalId);
+    }
+    if (params.incrementRevision) {
+      existing.revisionCount += 1;
+    }
+    return existing;
+  }
+  const created: ProcurementPlanRecord = {
+    planId: params.planId,
+    rootPlanId: params.rootPlanId ?? params.planId,
+    parentPlanId: params.parentPlanId,
+    createdAt: now,
+    updatedAt: now,
+    targetBudgetRp: params.targetBudgetRp,
+    ceilingSource: params.ceilingSource,
+    productIds: Array.from(new Set(params.productIds)),
+    committedSpendRp: 0,
+    approvedPoIds: [],
+    approvalIds: params.approvalId ? [params.approvalId] : [],
+    revisionCount: params.incrementRevision ? 1 : 0,
+  };
+  db.procurementPlans[params.planId] = created;
+  return created;
 }
 
 export interface ToolExecutionOutcome {
@@ -1015,7 +1071,7 @@ export function executeAgentTool(
           pos.length > 0
             ? pos.map((po) => [
                 po.poNumber,
-                new Date(po.approvedAt).toLocaleDateString("id-ID"),
+                formatJakartaDate(po.approvedAt),
                 `${po.supplierName} (${po.supplierCity})`,
                 po.items.map((i) => `${i.sku} (${i.quantity}x)`).join(", "),
                 fmtRp(po.totalAmountRp),
@@ -1183,20 +1239,73 @@ export function executeAgentTool(
 
   if (toolName === "simulate_restock_plan") {
     const rawBudget = args.max_budget_rp;
-    const explicitBudget =
+    const modelBudget =
       typeof rawBudget === "number" && Number.isFinite(rawBudget)
         ? Math.max(0, Math.round(rawBudget))
-        : context?.explicitCeilingRp ?? null;
+        : null;
 
-    const productIds = Array.isArray(args.product_ids)
+    // Owner's explicit normalized ceiling is binding: model can NEVER raise it!
+    const ownerCeiling =
+      context?.explicitCeilingRp !== undefined &&
+      context?.explicitCeilingRp !== null
+        ? Math.max(0, Math.round(context.explicitCeilingRp))
+        : null;
+    const draftCeiling =
+      context?.draftCeilingRp !== undefined && context?.draftCeilingRp !== null
+        ? Math.max(0, Math.round(context.draftCeilingRp))
+        : null;
+
+    let effectiveExplicitBudget: number | null;
+    if (ownerCeiling !== null && modelBudget !== null) {
+      effectiveExplicitBudget = Math.min(ownerCeiling, modelBudget);
+    } else if (ownerCeiling !== null) {
+      effectiveExplicitBudget = ownerCeiling;
+    } else {
+      effectiveExplicitBudget = modelBudget;
+    }
+
+    const argProductIds = Array.isArray(args.product_ids)
       ? args.product_ids.map((v) => String(v).trim()).filter(Boolean)
       : undefined;
 
+    // Enforce normalized product scope when owner requested specific SKU(s)
+    let scopedProductIds = argProductIds;
+    if (context?.enforcedProductIds && context.enforcedProductIds.length > 0) {
+      if (argProductIds && argProductIds.length > 0) {
+        const resolvedArgIds = argProductIds
+          .map((tok) => {
+            const p = db.products.find(
+              (prod) =>
+                prod.id.toLowerCase() === tok.toLowerCase() ||
+                prod.sku.toLowerCase() === tok.toLowerCase()
+            );
+            return p?.id ?? tok;
+          });
+        const outOfScope = resolvedArgIds.filter(
+          (id) => !context.enforcedProductIds!.includes(id)
+        );
+        if (outOfScope.length > 0) {
+          return {
+            result: {
+              feasible: false,
+              status: "SCOPE_VIOLATION",
+              message: `SKU ${outOfScope.join(", ")} berada di luar lingkup permintaan pemilik (${context.enforcedProductIds.join(", ")}).`,
+            },
+          };
+        }
+        scopedProductIds = resolvedArgIds;
+      } else {
+        scopedProductIds = context.enforcedProductIds;
+      }
+    }
+
     const sim = simulateRestockPlanPure({
       db,
-      maxBudgetRp: explicitBudget,
-      productIds,
+      maxBudgetRp: effectiveExplicitBudget,
+      productIds: scopedProductIds,
       planAlreadyCommittedRp: context?.planAlreadyCommittedRp ?? 0,
+      planPaidSpendRp: context?.planPaidSpendRp ?? 0,
+      draftCeilingRp: draftCeiling,
     });
 
     return {
@@ -1205,8 +1314,10 @@ export function executeAgentTool(
         feasible: sim.feasible,
         selectionStrategy: sim.selectionStrategy,
         supplierSelectionRule: sim.supplierSelectionRule,
+        requestedCeilingRp: ownerCeiling,
         maxBudgetRp: sim.maxBudgetRp,
         spendableRoomRp: sim.cashPolicy.spendableRoomRp,
+        planRemainingCeilingRp: sim.cashPolicy.planRemainingCeilingRp,
         allocatedRp: sim.allocatedRp,
         remainingBudgetRp: sim.remainingBudgetRp,
         cashAfterRestockRp: sim.cashAfterRestockRp,
@@ -1237,17 +1348,75 @@ export function executeAgentTool(
         "Mohon diproses segera dan konfirmasi estimasi pengiriman melalui balasan surel ini."
     ).slice(0, 400);
 
-    const parsedItems = rawItems.map((entry) => ({
-      productId: String(entry.product_id || "").trim(),
-      quantity: Number(entry.quantity),
-    }));
+    const parsedItems = rawItems.map((entry) => {
+      const rawPid = String(entry.product_id || "").trim();
+      const matched = db.products.find(
+        (p) =>
+          p.id.toLowerCase() === rawPid.toLowerCase() ||
+          p.sku.toLowerCase() === rawPid.toLowerCase()
+      );
+      return {
+        productId: matched?.id ?? rawPid,
+        quantity: Number(entry.quantity),
+      };
+    });
+
+    // Scope validation: if owner requested specific SKU(s), reject out-of-scope items
+    if (context?.enforcedProductIds && context.enforcedProductIds.length > 0) {
+      const outOfScope = parsedItems.filter(
+        (it) => !context.enforcedProductIds!.includes(it.productId)
+      );
+      if (outOfScope.length > 0) {
+        return {
+          result: {
+            status: "POLICY_REJECTED",
+            errors: [
+              `Item ${outOfScope.map((i) => i.productId).join(", ")} tidak termasuk dalam lingkup SKU yang diminta pemilik.`,
+            ],
+            message:
+              "Draf PO ditolak karena menyertakan SKU di luar lingkup permintaan pemilik.",
+          },
+        };
+      }
+    }
+
+    // Feasibility validation against relevant simulation when available
+    if (context?.lastSimulation) {
+      if (!context.lastSimulation.feasible) {
+        return {
+          result: {
+            status: "POLICY_REJECTED",
+            errors: [
+              "Simulasi terakhir menyatakan tidak ada rencana pembelian yang layak pada plafon dan ruang kas saat ini.",
+            ],
+            shortfallRp: context.lastSimulation.shortfallRp,
+            safeActionHint: context.lastSimulation.safeActionHint,
+            message:
+              "Draf PO ditolak karena simulasi restock tidak layak.",
+          },
+        };
+      }
+    }
+
+    const hasExplicitOwnerCeiling =
+      context?.explicitCeilingRp !== undefined &&
+      context?.explicitCeilingRp !== null;
+    const ownerCeilingRp = hasExplicitOwnerCeiling
+      ? Math.max(0, Math.round(context!.explicitCeilingRp!))
+      : null;
+    const draftCeilingRp =
+      context?.draftCeilingRp !== undefined && context?.draftCeilingRp !== null
+        ? Math.max(0, Math.round(context.draftCeilingRp))
+        : null;
 
     const evaluation = evaluatePoPolicy({
       db,
       supplierId,
       items: parsedItems,
-      explicitCeilingRp: context?.explicitCeilingRp,
+      explicitCeilingRp: ownerCeilingRp,
       planAlreadyCommittedRp: context?.planAlreadyCommittedRp ?? 0,
+      planPaidSpendRp: context?.planPaidSpendRp ?? 0,
+      draftCeilingRp,
       enforcePlanCeiling: true,
     });
 
@@ -1258,6 +1427,7 @@ export function executeAgentTool(
           errors: evaluation.errors,
           shortfallRp: evaluation.shortfallRp,
           spendableRoomRp: evaluation.spendableRoomRp,
+          effectiveCeilingRp: evaluation.effectiveCeilingRp,
           safeActionHint: evaluation.safeActionHint,
           message:
             evaluation.errors.join(" ") ||
@@ -1272,6 +1442,29 @@ export function executeAgentTool(
       evaluation.items.some((i) => i.productId === a.productId)
     );
 
+    const planId = context?.planId || makeUniqueId("PLN");
+    const rootPlanId = context?.rootPlanId || planId;
+    const ceilingSource: "EXPLICIT_OWNER" | "CASH_ROOM" =
+      hasExplicitOwnerCeiling || draftCeilingRp !== null
+        ? "EXPLICIT_OWNER"
+        : "CASH_ROOM";
+
+    const storedTargetBudgetRp =
+      draftCeilingRp !== null
+        ? draftCeilingRp
+        : hasExplicitOwnerCeiling
+          ? ownerCeilingRp!
+          : undefined;
+
+    const remainingAfterThisProposal =
+      storedTargetBudgetRp !== undefined
+        ? Math.max(
+            0,
+            (evaluation.effectiveCeilingRp ?? storedTargetBudgetRp) -
+              evaluation.totalSpendRp
+          )
+        : sim?.remainingBudgetRp;
+
     const payload: PendingApproval["payload"] = {
       kind: "CREATE_AND_SEND_PO",
       supplierId: supplier.id,
@@ -1281,11 +1474,9 @@ export function executeAgentTool(
       leadTimeDays: supplier.leadTimeDays,
       items: evaluation.items,
       notes,
-      targetBudgetRp:
-        context?.explicitCeilingRp !== undefined &&
-        context?.explicitCeilingRp !== null
-          ? context.explicitCeilingRp
-          : evaluation.effectiveCeilingRp,
+      targetBudgetRp: storedTargetBudgetRp,
+      ceilingSource,
+      ...(draftCeilingRp !== null ? { draftCeilingRp } : {}),
       productIds: evaluation.items.map((i) => i.productId),
       supplierSelectionRule: sim?.supplierSelectionRule,
       alternatives:
@@ -1293,7 +1484,7 @@ export function executeAgentTool(
       daysOfCover: firstAlloc?.daysOfCover ?? sim?.daysOfCover ?? null,
       projectedGapDays:
         firstAlloc?.projectedGapDays ?? sim?.projectedGapDays ?? null,
-      remainingBudgetRp: sim?.remainingBudgetRp,
+      remainingBudgetRp: remainingAfterThisProposal,
     };
 
     const pending = addPendingApprovalToDraft(
@@ -1311,7 +1502,13 @@ export function executeAgentTool(
           projectedRevenueRp: evaluation.projectedRevenueRp,
         },
         payload,
-        planId: context?.planId,
+        planId,
+        rootPlanId,
+        ceilingSource,
+        scopeProductIds:
+          context?.enforcedProductIds && context.enforcedProductIds.length > 0
+            ? context.enforcedProductIds
+            : evaluation.items.map((i) => i.productId),
         sourceRunId: context?.sourceRunId,
         revisionReason: context?.revisionReason,
         revisionChanges: context?.revisionChanges,
@@ -1323,21 +1520,37 @@ export function executeAgentTool(
       }
     );
 
+    upsertProcurementPlanRecord(db, {
+      planId,
+      rootPlanId,
+      parentPlanId: context?.parentPlanId,
+      targetBudgetRp: hasExplicitOwnerCeiling ? ownerCeilingRp : null,
+      ceilingSource: hasExplicitOwnerCeiling ? "EXPLICIT_OWNER" : "CASH_ROOM",
+      productIds:
+        context?.enforcedProductIds && context.enforcedProductIds.length > 0
+          ? context.enforcedProductIds
+          : evaluation.items.map((i) => i.productId),
+      approvalId: pending.id,
+      incrementRevision: Boolean(context?.supersedeApprovalId),
+    });
+
     return {
       triggeredApproval: pending,
       result: {
         status: "PAUSED_AT_HUMAN_IN_THE_LOOP_GATE",
         approvalId: pending.id,
+        planId,
         riskLevel: pending.riskLevel,
         supplierName: supplier.name,
         supplierEmail: supplier.email,
         totalSpendRp: evaluation.totalSpendRp,
+        targetBudgetRp: storedTargetBudgetRp ?? null,
         cashAfterRp: evaluation.cashAfterRp,
         guardrailsTriggered: evaluation.guardrailsTriggered,
         stockReceiptNote:
           "Pembelian dan penerimaan disimulasikan saat disetujui.",
         instructionToAgent:
-          "Draf PO telah ditahan di Gerbang Persetujuan (HITL). Sampaikan rincian pemasok, nominal, sisa kas, dan arahkan pemilik toko meninjau/menyetujui.",
+          "Draf PO telah ditahan di Gerbang Persetujuan (HITL). Sampaikan rincian pemasok, nominal, plafon, sisa kas, dan arahkan pemilik toko meninjau/menyetujui.",
       },
     };
   }
@@ -1569,6 +1782,7 @@ export interface ResolveApprovalInput {
   editedBroadcastMessage?: string;
   editedAlertSubject?: string;
   editedAlertBody?: string;
+  riskEscalationConfirm?: RiskEscalationConfirmation;
 }
 
 export interface RetryEmailInput {
@@ -2024,12 +2238,27 @@ export async function resolvePendingApprovalInSession(
             wasEdited = true;
           }
 
-          // Re-validate edited PO strictly on server prices, live MOQ, and live cash reserve
+          // Resolve plan context (including legacy ambiguity check & cumulative paid PO spend)
+          const planCtx = resolvePlanApprovalContext(draft, approval);
+          if (planCtx.requiresRecalculation) {
+            throw new BusinessRuleError(
+              planCtx.recalculationReason ||
+                "Draf lama ini memiliki batas plafon yang ambigu dan perlu dihitung ulang secara eksplisit melalui Revisi Ulang sebelum persetujuan.",
+              { requiresRecalculation: true }
+            );
+          }
+
+          // Re-validate edited PO atomically on live server prices, availability, MOQ,
+          // live cash room, AND remaining owner plan ceiling (without double-subtracting paid POs!)
           const evaluation = evaluatePoPolicy({
             db: draft,
             supplierId: approval.payload.supplierId,
             items: requestedItems,
-            enforcePlanCeiling: false,
+            explicitCeilingRp: planCtx.planTargetBudgetRp,
+            planPaidSpendRp: planCtx.planPaidSpendRp,
+            draftCeilingRp: planCtx.draftCeilingRp,
+            planAlreadyCommittedRp: 0,
+            enforcePlanCeiling: true,
           });
 
           if (!evaluation.allowed || !evaluation.supplier) {
@@ -2038,7 +2267,31 @@ export async function resolvePendingApprovalInSession(
               {
                 shortfallRp: evaluation.shortfallRp,
                 spendableRoomRp: evaluation.spendableRoomRp,
+                effectiveCeilingRp: evaluation.effectiveCeilingRp,
+                planRemainingCeilingRp: evaluation.planRemainingCeilingRp,
                 safeActionHint: evaluation.safeActionHint,
+              }
+            );
+          }
+
+          // Extra risk confirmation when total > maxAutoSpendRp (bound to draft, version, and value).
+          // Checked AFTER hard limits so extra confirmation can NEVER bypass hard cash/ceiling/MOQ rules!
+          const riskCheck = validateRiskEscalationConfirmation({
+            approvalId: approval.id,
+            draftVersion: approval.draftVersion ?? 1,
+            totalSpendRp: evaluation.totalSpendRp,
+            maxAutoSpendRp: draft.guardrails.maxAutoSpendRp,
+            confirmation: input.riskEscalationConfirm,
+          });
+          if (!riskCheck.valid) {
+            throw new BusinessRuleError(
+              riskCheck.reason ||
+                "Konfirmasi ekstra eskalasi risiko wajib dilakukan untuk nilai PO ini.",
+              {
+                requiresRiskEscalationConfirmation: true,
+                expectedTotalSpendRp: evaluation.totalSpendRp,
+                expectedDraftVersion: approval.draftVersion ?? 1,
+                maxAutoSpendRp: draft.guardrails.maxAutoSpendRp,
               }
             );
           }
@@ -2094,6 +2347,8 @@ export async function resolvePendingApprovalInSession(
             dispatchStatus: "PENDING",
             dispatchId,
             approvalId: approval.id,
+            planId: approval.planId,
+            rootPlanId: approval.rootPlanId ?? approval.planId,
             stockReceiptNote:
               "Pembelian dan penerimaan disimulasikan saat disetujui",
             emailDelivered: false,
@@ -2108,6 +2363,23 @@ export async function resolvePendingApprovalInSession(
 
           // Single debit ONLY - NEVER increment reservedCashRp for the same paid PO
           draft.store.cashBalanceRp = evaluation.cashAfterRp;
+
+          // Atomically update non-pruned procurement plan ledger so cumulative paid spend is durable
+          if (approval.planId) {
+            const planRec = upsertProcurementPlanRecord(draft, {
+              planId: approval.planId,
+              rootPlanId: approval.rootPlanId ?? approval.planId,
+              targetBudgetRp: planCtx.planTargetBudgetRp,
+              ceilingSource: planCtx.ceilingSource ?? "CASH_ROOM",
+              productIds: planCtx.scopeProductIds,
+              approvalId: approval.id,
+            });
+            planRec.committedSpendRp = planCtx.planPaidSpendRp + totalRp;
+            if (!planRec.approvedPoIds.includes(po.id)) {
+              planRec.approvedPoIds.push(po.id);
+            }
+            planRec.updatedAt = now;
+          }
 
           draft.transactions.unshift({
             id: makeUniqueId("TRX"),

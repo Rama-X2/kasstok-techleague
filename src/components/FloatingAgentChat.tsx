@@ -29,6 +29,50 @@ import {
   downloadBusinessReportOffice,
   openPrintableBusinessReport,
 } from "@/lib/report-export";
+import { formatJakartaTime } from "@/lib/validation";
+
+function describeChatApprovalStatus(status: PendingApproval["status"]): {
+  label: string;
+  cls: string;
+} {
+  switch (status) {
+    case "PENDING":
+      return {
+        label: "Menunggu persetujuan",
+        cls: "border-amber-300 bg-amber-50 text-[#92400E]",
+      };
+    case "APPROVED":
+      return {
+        label: "Disetujui",
+        cls: "border-emerald-300 bg-emerald-50 text-[#047857]",
+      };
+    case "EDITED_AND_APPROVED":
+      return {
+        label: "Disetujui dengan edit",
+        cls: "border-emerald-300 bg-emerald-50 text-[#047857]",
+      };
+    case "SUPERSEDED":
+      return {
+        label: "Digantikan revisi",
+        cls: "border-blue-200 bg-[#EFF6FF] text-[#1D4ED8]",
+      };
+    case "REJECTED":
+      return {
+        label: "Ditolak",
+        cls: "border-rose-300 bg-rose-50 text-[#B91C1C]",
+      };
+    case "STALE":
+      return {
+        label: "Kedaluwarsa",
+        cls: "border-slate-300 bg-slate-100 text-[#475569]",
+      };
+    case "CANCELLED":
+      return {
+        label: "Dibatalkan",
+        cls: "border-slate-300 bg-slate-100 text-[#475569]",
+      };
+  }
+}
 
 interface LocalChatTurn {
   id: string;
@@ -369,9 +413,9 @@ export function FloatingAgentChat({
         run,
       });
 
-      const runApprovals = pendingApprovals.filter(
-        (a) => a.status === "PENDING" && run.triggeredApprovalIds?.includes(a.id)
-      );
+      const runApprovals = (run.triggeredApprovalIds ?? [])
+        .map((id) => pendingApprovals.find((a) => a.id === id))
+        .filter((a): a is PendingApproval => Boolean(a));
       const runReports = generatedReports.filter((rep) =>
         run.generatedReportIds?.includes(rep.id)
       );
@@ -656,10 +700,7 @@ export function FloatingAgentChat({
                         </span>
                         <span className="inline-flex items-center gap-1 font-mono text-[#475569]">
                           <Clock className="h-3 w-3" aria-hidden="true" />
-                          {new Date(run.createdAt).toLocaleTimeString("id-ID", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          {formatJakartaTime(run.createdAt)}
                         </span>
                       </div>
                       <div className="mt-1 line-clamp-2 text-xs font-semibold text-[#0F172A]">
@@ -692,10 +733,7 @@ export function FloatingAgentChat({
               const toolCalls =
                 msg.run?.steps.filter((s) => s.type === "TOOL_CALL") ?? [];
               const traceOpen = Boolean(expandedTraces[msg.id]);
-              const timeStr = new Date(msg.timestamp).toLocaleTimeString(
-                "id-ID",
-                { hour: "2-digit", minute: "2-digit" }
-              );
+              const timeStr = formatJakartaTime(msg.timestamp);
 
               if (msg.role === "user") {
                 return (
@@ -735,6 +773,14 @@ export function FloatingAgentChat({
                   </div>
 
                   <div className="w-full rounded-2xl rounded-tl-sm border border-[#D7E0EB] bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.05)]">
+                    {msg.triggeredApprovals &&
+                      msg.triggeredApprovals.some(
+                        (a) => a.status !== "PENDING"
+                      ) && (
+                        <div className="mb-2 border-b border-[#E2E8F0] pb-1 text-[11px] font-semibold text-[#475569]">
+                          Saat analisis (lihat Kondisi terkini di bawah)
+                        </div>
+                      )}
                     <ChatMarkdownBody content={msg.content} />
 
                     {msg.generatedReports &&
@@ -848,31 +894,74 @@ export function FloatingAgentChat({
                     )}
 
                     {msg.triggeredApprovals &&
-                      msg.triggeredApprovals.length > 0 && (
-                        <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
-                            <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-                            <span>
-                              {msg.triggeredApprovals.length} draf menunggu
-                              persetujuan
-                            </span>
+                      msg.triggeredApprovals.length > 0 && (() => {
+                        const pendingInMsg = msg.triggeredApprovals.filter(
+                          (a) => a.status === "PENDING"
+                        );
+                        return (
+                          <div className="mt-3 space-y-2 rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+                              <ShieldAlert
+                                className={`h-4 w-4 shrink-0 ${
+                                  pendingInMsg.length > 0
+                                    ? "text-[#92400E]"
+                                    : "text-[#047857]"
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                Kondisi terkini ({msg.triggeredApprovals.length}{" "}
+                                draf)
+                              </span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {msg.triggeredApprovals.map((apr) => {
+                                const st = describeChatApprovalStatus(
+                                  apr.status
+                                );
+                                return (
+                                  <div
+                                    key={apr.id}
+                                    className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                      <span className="font-mono font-semibold text-[#1D4ED8]">
+                                        {apr.id}
+                                      </span>
+                                      <span
+                                        className={`rounded-md border px-1.5 py-0.5 text-[11px] font-bold ${st.cls}`}
+                                      >
+                                        {st.label}
+                                      </span>
+                                    </div>
+                                    <div className="mt-0.5 text-[#0F172A]">
+                                      {apr.title}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            {pendingInMsg.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onJumpToApprovals();
+                                  onClose();
+                                }}
+                                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3 py-2 text-xs font-bold text-white hover:bg-[#1E40AF]"
+                              >
+                                <span>
+                                  Tinjau {pendingInMsg.length} draf menunggu
+                                </span>
+                                <ArrowUpRight
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            )}
                           </div>
-                          <p className="mt-1 text-xs text-[#0F172A]">
-                            {msg.triggeredApprovals[0].title}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onJumpToApprovals();
-                              onClose();
-                            }}
-                            className="mt-2 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3 py-2 text-xs font-bold text-white hover:bg-[#1E40AF]"
-                          >
-                            <span>Tinjau draf di Gerbang Persetujuan</span>
-                            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      )}
+                        );
+                      })()}
                   </div>
                 </div>
               );

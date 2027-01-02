@@ -13,6 +13,7 @@ import {
   asBoundedString,
   asEnumValue,
   asIdString,
+  asOptionalBoolean,
   asOptionalVersion,
   asSafeInteger,
   isPlainObject,
@@ -51,12 +52,16 @@ export async function POST(req: NextRequest) {
       required: false,
       maxLen: 200,
     });
-    const startNewThread =
-      body.startNewThread !== undefined ? Boolean(body.startNewThread) : false;
-    const isAdaptiveReplan =
-      body.isAdaptiveReplan !== undefined
-        ? Boolean(body.isAdaptiveReplan)
-        : false;
+    const startNewThread = asOptionalBoolean(
+      body.startNewThread,
+      "startNewThread",
+      false
+    );
+    const isAdaptiveReplan = asOptionalBoolean(
+      body.isAdaptiveReplan,
+      "isAdaptiveReplan",
+      false
+    );
     const replanOfApprovalId =
       body.replanOfApprovalId !== undefined && body.replanOfApprovalId !== null
         ? asIdString(body.replanOfApprovalId, "replanOfApprovalId", true)

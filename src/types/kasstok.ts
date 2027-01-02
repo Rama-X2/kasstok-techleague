@@ -163,6 +163,8 @@ export interface PurchaseOrder {
   emailMode: "LIVE_RESEND_API" | "SIMULATED_EMAIL";
   emailMessageText: string;
   notes?: string;
+  planId?: string;
+  rootPlanId?: string;
 }
 
 export interface SupplierAlternativeQuote {
@@ -188,6 +190,8 @@ export interface RestockApprovalPayload {
   items: PurchaseOrderItem[];
   notes: string;
   targetBudgetRp?: number;
+  ceilingSource?: "EXPLICIT_OWNER" | "CASH_ROOM";
+  draftCeilingRp?: number;
   productIds?: string[];
   supplierSelectionRule?: string;
   alternatives?: SupplierAlternativeQuote[];
@@ -277,6 +281,9 @@ export interface PendingApproval {
   idempotencyKey?: string;
   lastRequestId?: string;
   planId?: string;
+  rootPlanId?: string;
+  ceilingSource?: "EXPLICIT_OWNER" | "CASH_ROOM";
+  scopeProductIds?: string[];
   sourceRunId?: string;
   supersedesApprovalId?: string;
   supersededByApprovalId?: string;
@@ -285,6 +292,28 @@ export interface PendingApproval {
   revisionCount?: number;
   basisFingerprint?: string;
   decisionFingerprint?: string;
+}
+
+export interface ProcurementPlanRecord {
+  planId: string;
+  rootPlanId?: string;
+  parentPlanId?: string;
+  createdAt: string;
+  updatedAt: string;
+  targetBudgetRp: number | null;
+  ceilingSource: "EXPLICIT_OWNER" | "CASH_ROOM";
+  productIds: string[];
+  committedSpendRp: number;
+  approvedPoIds: string[];
+  approvalIds: string[];
+  revisionCount: number;
+}
+
+export interface RiskEscalationConfirmation {
+  confirmed: boolean;
+  approvalId: string;
+  draftVersion: number;
+  totalSpendRp: number;
 }
 
 export interface AuditLogEntry {
@@ -407,6 +436,7 @@ export interface KasStokDatabase {
   transactions: CashTransaction[];
   purchaseOrders: PurchaseOrder[];
   pendingApprovals: PendingApproval[];
+  procurementPlans?: Record<string, ProcurementPlanRecord>;
   emailDispatches: EmailDispatchRecord[];
   auditLogs: AuditLogEntry[];
   agentRuns: AgentRunRecord[];

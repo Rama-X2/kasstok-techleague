@@ -1,5 +1,10 @@
 import { GeneratedReport, StoreProfile } from "@/types/kasstok";
-import { escapeCsvCell, escapeHtml, jakartaDateSlug } from "@/lib/validation";
+import {
+  escapeCsvCell,
+  escapeHtml,
+  formatJakartaDateTime,
+  jakartaDateSlug,
+} from "@/lib/validation";
 
 function formatJakartaDateHyphen(dateInput?: string | Date): string {
   const slug = jakartaDateSlug(
@@ -23,7 +28,7 @@ export function downloadBusinessReportCsv(report: GeneratedReport): void {
   const headerLines = [
     [report.title],
     [report.subtitle],
-    [`Dibuat: ${new Date(report.createdAt).toLocaleString("id-ID")}`],
+    [`Dibuat: ${formatJakartaDateTime(report.createdAt)}`],
     [],
     report.columns,
     ...report.rows,
@@ -318,7 +323,7 @@ export function openPrintableBusinessReport(
     <div class="meta">
       <div><strong>KasStok</strong></div>
       <div>${escapeHtml(store.storeName)}</div>
-      <div>Dicetak: ${new Date(report.createdAt).toLocaleString("id-ID")}</div>
+      <div>Dicetak: ${formatJakartaDateTime(report.createdAt)}</div>
       <div>Pemilik: ${escapeHtml(store.ownerName)}</div>
     </div>
   </div>

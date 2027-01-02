@@ -16,6 +16,7 @@ import {
   asBoundedString,
   asEnumValue,
   asIdString,
+  asOptionalBoolean,
   asOptionalVersion,
   asSafeInteger,
   isPlainObject,
@@ -23,6 +24,7 @@ import {
   toSafeErrorPayload,
   ValidationError,
 } from "@/lib/validation";
+import { RiskEscalationConfirmation } from "@/types/kasstok";
 
 export const dynamic = "force-dynamic";
 
@@ -47,13 +49,16 @@ export async function POST(req: NextRequest) {
           "Kirim ulang surel memerlukan konfirmasi eksplisit pemilik toko (confirmed: true)."
         );
       }
+      const acknowledgeUnknownOutside24h = asOptionalBoolean(
+        body.acknowledgeUnknownOutside24h,
+        "acknowledgeUnknownOutside24h",
+        false
+      );
       const result = await retryApprovalEmailInSession(session.sessionId, {
         approvalId,
         confirmed: true,
         expectedVersion,
-        acknowledgeUnknownOutside24h: Boolean(
-          body.acknowledgeUnknownOutside24h
-        ),
+        acknowledgeUnknownOutside24h,
       });
 
       const res = NextResponse.json({
@@ -188,6 +193,47 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    let riskEscalationConfirm: RiskEscalationConfirmation | undefined;
+    if (
+      body.riskEscalationConfirm !== undefined &&
+      body.riskEscalationConfirm !== null
+    ) {
+      if (!isPlainObject(body.riskEscalationConfirm)) {
+        throw new ValidationError(
+          "Kolom riskEscalationConfirm harus berupa objek valid."
+        );
+      }
+      const rc = body.riskEscalationConfirm;
+      const confirmed = asOptionalBoolean(
+        rc.confirmed,
+        "riskEscalationConfirm.confirmed",
+        false
+      );
+      const confirmApprovalId = asIdString(
+        rc.approvalId,
+        "riskEscalationConfirm.approvalId",
+        true
+      );
+      const confirmDraftVersion = asSafeInteger(rc.draftVersion, {
+        field: "riskEscalationConfirm.draftVersion",
+        required: true,
+        min: 1,
+        max: 1_000_000,
+      });
+      const confirmTotalSpendRp = asSafeInteger(rc.totalSpendRp, {
+        field: "riskEscalationConfirm.totalSpendRp",
+        required: true,
+        min: 0,
+        max: 1_000_000_000_000,
+      });
+      riskEscalationConfirm = {
+        confirmed,
+        approvalId: confirmApprovalId,
+        draftVersion: confirmDraftVersion,
+        totalSpendRp: confirmTotalSpendRp,
+      };
+    }
+
     const result = await resolvePendingApprovalInSession(session.sessionId, {
       approvalId,
       decision,
@@ -202,6 +248,7 @@ export async function POST(req: NextRequest) {
       editedBroadcastMessage,
       editedAlertSubject,
       editedAlertBody,
+      riskEscalationConfirm,
     });
 
     const res = NextResponse.json({

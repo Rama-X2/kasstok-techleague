@@ -34,7 +34,11 @@ import {
   StoreUnavailableError,
   ValidationError,
 } from "@/lib/validation";
-import { computeCashPolicy, computeUnitEconomics } from "@/lib/agent/policy";
+import {
+  computeCashPolicy,
+  computeUnitEconomics,
+  validateActivePromoForProduct,
+} from "@/lib/agent/policy";
 
 const SESSION_TTL_DAYS = 14;
 const LAZY_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
@@ -408,6 +412,9 @@ export function normalizeDatabase(
   }
   if (!Array.isArray(raw.generatedReports)) raw.generatedReports = [];
   if (!Array.isArray(raw.pendingApprovals)) raw.pendingApprovals = [];
+  if (!raw.procurementPlans || typeof raw.procurementPlans !== "object") {
+    raw.procurementPlans = {};
+  }
   if (!Array.isArray(raw.purchaseOrders)) raw.purchaseOrders = [];
   if (!Array.isArray(raw.transactions)) raw.transactions = [];
   if (!Array.isArray(raw.auditLogs)) raw.auditLogs = [];
@@ -980,6 +987,7 @@ export function addPendingApprovalToDraft(
   } else {
     for (const existing of draft.pendingApprovals) {
       if (existing.status !== "PENDING") continue;
+      if (approval.planId && existing.planId === approval.planId) continue;
       const samePoSupplier =
         approval.payload.kind === "CREATE_AND_SEND_PO" &&
         existing.payload.kind === "CREATE_AND_SEND_PO" &&
@@ -1096,6 +1104,37 @@ export async function updateGuardrailsInSession(
             "Email notifikasi"
           )
         : draft.guardrails.alertRecipientEmail;
+
+      // Validate active promos on catalog products before lowering maxAutoDiscountPercent
+      if (patch.maxAutoDiscountPercent !== undefined) {
+        const violatingProducts = draft.products
+          .filter((p) => p.activeDiscountPercent > 0)
+          .map((p) => ({
+            product: p,
+            check: validateActivePromoForProduct(
+              p,
+              patch.maxAutoDiscountPercent
+            ),
+          }))
+          .filter((entry) => !entry.check.valid);
+
+        if (violatingProducts.length > 0) {
+          const skuSummary = violatingProducts
+            .map(
+              (v) =>
+                `${v.product.sku} (diskon aktif ${v.product.activeDiscountPercent}%)`
+            )
+            .join(", ");
+          throw new BusinessRuleError(
+            `Tidak dapat menurunkan batas diskon menjadi ${patch.maxAutoDiscountPercent}% karena masih ada promo aktif yang melampaui batas: ${skuSummary}. Akhiri promo aktif pada produk terkait secara eksplisit terlebih dahulu.`,
+            {
+              requiresEndActivePromo: true,
+              violatingSkus: violatingProducts.map((v) => v.product.sku),
+              proposedMaxDiscountPercent: patch.maxAutoDiscountPercent,
+            }
+          );
+        }
+      }
 
       draft.guardrails = {
         ...draft.guardrails,
@@ -1305,6 +1344,23 @@ export async function updateProductStockOrRecordSaleInSession(
           );
         }
 
+        const promoCheck = validateActivePromoForProduct(
+          prod,
+          draft.guardrails.maxAutoDiscountPercent
+        );
+        if (!promoCheck.valid) {
+          throw new BusinessRuleError(
+            promoCheck.error ||
+              `Penjualan SKU ${prod.sku} diblokir karena promo aktif melanggar aturan HPP atau batas diskon.`,
+            {
+              requiresEndActivePromo: true,
+              promoPriceRp: promoCheck.promoPriceRp,
+              costPriceRp: prod.costPriceRp,
+              activeDiscountPercent: prod.activeDiscountPercent,
+            }
+          );
+        }
+
         prod.currentStock -= qty;
         prod.daysSinceLastSale = 0;
         const econ = computeUnitEconomics({
@@ -1411,6 +1467,7 @@ export async function updateProductDetailsInSession(
     costPriceRp?: number;
     sellingPriceRp?: number;
     unit?: string;
+    endActivePromo?: boolean;
     expectedVersion?: number;
   }
 ): Promise<{ product: Product; snapshot: SessionSnapshot }> {
@@ -1422,6 +1479,47 @@ export async function updateProductDetailsInSession(
       if (!prod) {
         throw new ValidationError("Produk tidak ditemukan di gudang.");
       }
+
+      const nextCostPriceRp =
+        input.costPriceRp !== undefined ? input.costPriceRp : prod.costPriceRp;
+      const nextSellingPriceRp =
+        input.sellingPriceRp !== undefined
+          ? input.sellingPriceRp
+          : prod.sellingPriceRp;
+      const nextActiveDiscountPercent =
+        input.endActivePromo === true ? 0 : prod.activeDiscountPercent;
+
+      // Validate active promo against updated sellingPriceRp / costPriceRp & guardrail cap
+      // NEVER silently turn off activeDiscountPercent without explicit endActivePromo === true!
+      const promoCheck = validateActivePromoForProduct(
+        {
+          sku: prod.sku,
+          name: input.name ?? prod.name,
+          costPriceRp: nextCostPriceRp,
+          sellingPriceRp: nextSellingPriceRp,
+          activeDiscountPercent: nextActiveDiscountPercent,
+        },
+        draft.guardrails.maxAutoDiscountPercent
+      );
+      if (!promoCheck.valid) {
+        throw new BusinessRuleError(
+          promoCheck.error ||
+            `Perubahan harga/HPP pada ${prod.sku} melanggar batas HPP promo aktif.`,
+          {
+            requiresEndActivePromo: true,
+            promoPriceRp: promoCheck.promoPriceRp,
+            costPriceRp: nextCostPriceRp,
+            sellingPriceRp: nextSellingPriceRp,
+            activeDiscountPercent: nextActiveDiscountPercent,
+            safeActionHint:
+              "Akhiri promo aktif secara eksplisit terlebih dahulu sebelum menyimpan perubahan harga dasar atau HPP.",
+          }
+        );
+      }
+
+      const promoWasEnded =
+        input.endActivePromo === true && prod.activeDiscountPercent > 0;
+      const previousDiscountPct = prod.activeDiscountPercent;
 
       if (input.name !== undefined) prod.name = input.name;
       if (input.category !== undefined) prod.category = input.category;
@@ -1437,16 +1535,21 @@ export async function updateProductDetailsInSession(
         prod.sellingPriceRp = input.sellingPriceRp;
       }
       if (input.unit !== undefined) prod.unit = input.unit;
+      if (promoWasEnded) {
+        prod.activeDiscountPercent = 0;
+      }
 
       prod.status = computeStockStatus(prod);
 
       appendAuditLogToDraft(draft, {
         actor: "HUMAN_OWNER",
         actorLabel: draft.store.ownerName,
-        eventType: "PRODUCT_EDITED",
-        summary: `Memperbarui detail SKU ${prod.sku} (${prod.name})`,
-        details: `HPP: Rp${prod.costPriceRp.toLocaleString("id-ID")} | Harga Jual: Rp${prod.sellingPriceRp.toLocaleString("id-ID")} | Min ROP: ${prod.reorderPoint} ${prod.unit}`,
-        badge: "SAFE",
+        eventType: promoWasEnded ? "PRODUCT_PROMO_ENDED" : "PRODUCT_EDITED",
+        summary: promoWasEnded
+          ? `Mengakhiri promo aktif ${previousDiscountPct}% pada SKU ${prod.sku} (${prod.name})`
+          : `Memperbarui detail SKU ${prod.sku} (${prod.name})`,
+        details: `HPP: Rp${prod.costPriceRp.toLocaleString("id-ID")} | Harga Jual: Rp${prod.sellingPriceRp.toLocaleString("id-ID")} | Diskon Aktif: ${prod.activeDiscountPercent}% | Min ROP: ${prod.reorderPoint} ${prod.unit}`,
+        badge: promoWasEnded ? "GUARDED" : "SAFE",
       });
 
       return structuredClone(prod);

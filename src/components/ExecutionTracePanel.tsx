@@ -22,7 +22,10 @@ import {
 import {
   AgentExecutionStep,
   AgentRunRecord,
+  EmailDispatchRecord,
   GeneratedReport,
+  PendingApproval,
+  PurchaseOrder,
   StoreProfile,
 } from "@/types/kasstok";
 import {
@@ -31,9 +34,13 @@ import {
   openPrintableBusinessReport,
 } from "@/lib/report-export";
 import { formatRp } from "@/lib/pdf-po";
+import { formatJakartaTime } from "@/lib/validation";
 
 interface ExecutionTracePanelProps {
   latestRun: AgentRunRecord | null;
+  allApprovals?: PendingApproval[];
+  purchaseOrders?: PurchaseOrder[];
+  emailDispatches?: EmailDispatchRecord[];
   isLoading: boolean;
   lastErrorMessage?: string | null;
   generatedReports?: GeneratedReport[];
@@ -213,8 +220,144 @@ interface RecordedEvidenceItem {
   value: string;
 }
 
+function readCashReserveFromSummaryPayload(
+  p: Record<string, unknown>
+): number | null {
+  const gp =
+    p.guardrailPolicies && typeof p.guardrailPolicies === "object"
+      ? (p.guardrailPolicies as Record<string, unknown>)
+      : null;
+  const raw =
+    gp && gp.minSafeCashReserveRp !== undefined
+      ? gp.minSafeCashReserveRp
+      : p.minSafeCashReserveRp;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+function describeApprovalLiveStatus(status: PendingApproval["status"]): {
+  label: string;
+  toneClass: string;
+} {
+  switch (status) {
+    case "PENDING":
+      return {
+        label: "Menunggu persetujuan",
+        toneClass: "border-amber-300 bg-amber-50 text-[#92400E]",
+      };
+    case "APPROVED":
+      return {
+        label: "Disetujui",
+        toneClass: "border-emerald-300 bg-emerald-50 text-[#047857]",
+      };
+    case "EDITED_AND_APPROVED":
+      return {
+        label: "Disetujui dengan edit",
+        toneClass: "border-emerald-300 bg-emerald-50 text-[#047857]",
+      };
+    case "REJECTED":
+      return {
+        label: "Ditolak",
+        toneClass: "border-rose-300 bg-rose-50 text-[#B91C1C]",
+      };
+    case "SUPERSEDED":
+      return {
+        label: "Digantikan revisi",
+        toneClass: "border-blue-200 bg-[#EFF6FF] text-[#1D4ED8]",
+      };
+    case "STALE":
+      return {
+        label: "Kedaluwarsa (usang)",
+        toneClass: "border-slate-300 bg-slate-100 text-[#475569]",
+      };
+    case "CANCELLED":
+      return {
+        label: "Dibatalkan",
+        toneClass: "border-slate-300 bg-slate-100 text-[#475569]",
+      };
+  }
+}
+
+function describeEmailShort(em?: EmailDispatchRecord): string | null {
+  if (!em) return null;
+  const modeLabel =
+    em.mode === "LIVE_RESEND_API" ? "kotak uji server" : "simulasi lokal";
+  switch (em.dispatchStatus) {
+    case "ACCEPTED":
+      return `Surel diterima Resend (${modeLabel}, tujuan sintetis ${em.to})`;
+    case "SIMULATED":
+      return `Surel simulasi lokal (tujuan sintetis ${em.to})`;
+    case "FAILED":
+      return `Surel gagal (${modeLabel}, tujuan sintetis ${em.to})`;
+    case "UNKNOWN":
+      return `Surel status belum pasti (${modeLabel}, tujuan sintetis ${em.to})`;
+    case "PENDING":
+      return `Surel menunggu proses (${modeLabel})`;
+    default:
+      return null;
+  }
+}
+
+function resolveTriggeredDrafts(
+  run: AgentRunRecord,
+  allApprovals: PendingApproval[]
+): PendingApproval[] {
+  const ids = run.triggeredApprovalIds ?? [];
+  if (ids.length === 0) return [];
+  return ids
+    .map((id) => allApprovals.find((a) => a.id === id))
+    .filter((a): a is PendingApproval => Boolean(a));
+}
+
+function summarizeLiveDraftsStatusText(
+  triggeredIds: string[],
+  matchedDrafts: PendingApproval[]
+): string {
+  if (triggeredIds.length === 0) return "";
+  if (matchedDrafts.length === 0) {
+    return `${triggeredIds.length} draf tercatat saat analisis (status terkini tidak ditemukan pada antrean aktif)`;
+  }
+  const counts = {
+    pending: 0,
+    approved: 0,
+    editedApproved: 0,
+    rejected: 0,
+    superseded: 0,
+    stale: 0,
+    cancelled: 0,
+  };
+  for (const d of matchedDrafts) {
+    if (d.status === "PENDING") counts.pending += 1;
+    else if (d.status === "APPROVED") counts.approved += 1;
+    else if (d.status === "EDITED_AND_APPROVED") counts.editedApproved += 1;
+    else if (d.status === "REJECTED") counts.rejected += 1;
+    else if (d.status === "SUPERSEDED") counts.superseded += 1;
+    else if (d.status === "STALE") counts.stale += 1;
+    else if (d.status === "CANCELLED") counts.cancelled += 1;
+  }
+
+  const parts: string[] = [];
+  if (counts.approved > 0) parts.push(`${counts.approved} disetujui`);
+  if (counts.editedApproved > 0)
+    parts.push(`${counts.editedApproved} disetujui dengan edit`);
+  if (counts.pending > 0) parts.push(`${counts.pending} menunggu persetujuan`);
+  if (counts.superseded > 0) parts.push(`${counts.superseded} digantikan revisi`);
+  if (counts.rejected > 0) parts.push(`${counts.rejected} ditolak`);
+  if (counts.stale > 0) parts.push(`${counts.stale} kedaluwarsa`);
+  if (counts.cancelled > 0) parts.push(`${counts.cancelled} dibatalkan`);
+
+  const statusDetail = parts.join(", ");
+  if (counts.pending === matchedDrafts.length) {
+    return `Saat analisis: ${triggeredIds.length} draf ditahan HITL. Kondisi terkini: ${statusDetail} (belum ada debit untuk draf ini).`;
+  }
+  return `Saat analisis: ${triggeredIds.length} draf dibuat. Kondisi terkini: ${statusDetail}.`;
+}
+
 function extractRecordedNumericEvidence(
-  run: AgentRunRecord
+  run: AgentRunRecord,
+  allApprovals: PendingApproval[]
 ): RecordedEvidenceItem[] {
   const items: RecordedEvidenceItem[] = [];
   const toolCalls = run.steps.filter((s) => s.type === "TOOL_CALL");
@@ -230,7 +373,7 @@ function extractRecordedNumericEvidence(
         : "Tidak ada pemanggilan tool",
   });
 
-  // Extract cashflow facts if get_cashflow_summary ran
+  // Extract cashflow facts from get_cashflow_summary (reads guardrailPolicies.minSafeCashReserveRp + legacy fallback)
   const cashStep = run.steps.find(
     (s) => s.type === "TOOL_RESULT" && s.toolName === "get_cashflow_summary"
   );
@@ -238,11 +381,13 @@ function extractRecordedNumericEvidence(
     const p = cashStep.payload as Record<string, unknown>;
     const bal = Number(p.cashBalanceRp);
     const room = Number(p.spendableRoomRp ?? p.availableToSpendSafelyRp);
-    const res = Number(p.minSafeCashReserveRp);
+    const reserveVal = readCashReserveFromSummaryPayload(p);
     if (Number.isFinite(bal) && Number.isFinite(room)) {
+      const reserveText =
+        reserveVal !== null ? formatRp(reserveVal) : "tidak tersedia";
       items.push({
-        label: "Batas aman kas",
-        value: `Saldo ${formatRp(bal)}, cadangan ${formatRp(Number.isFinite(res) ? res : 0)}, ruang belanja ${formatRp(room)}`,
+        label: "Batas aman kas (saat analisis)",
+        value: `Saldo ${formatRp(bal)}, cadangan ${reserveText}, ruang belanja ${formatRp(room)}`,
       });
     }
   }
@@ -291,25 +436,29 @@ function extractRecordedNumericEvidence(
     }
   }
 
-  // Decision & output fact
-  const approvalCount = run.triggeredApprovalIds?.length ?? 0;
+  // Live status for every triggered draft ID (never claims waiting after approval/debit!)
+  const triggeredIds = run.triggeredApprovalIds ?? [];
+  const matchedDrafts = resolveTriggeredDrafts(run, allApprovals);
   const reportCount = run.generatedReportIds?.length ?? 0;
   items.push({
-    label: "Keputusan & keluaran",
+    label: "Status keputusan terkini",
     value:
-      approvalCount > 0
-        ? `${approvalCount} draf ditahan di Gerbang Persetujuan (HITL); belum ada transaksi dieksekusi`
+      triggeredIds.length > 0
+        ? summarizeLiveDraftsStatusText(triggeredIds, matchedDrafts)
         : reportCount > 0
           ? `${reportCount} dokumen laporan disusun dari basis data sesi`
           : run.status === "PARTIAL"
-            ? "Belum menghasilkan draf siap eksekusi (lihat tindakan pemulihan)"
+            ? "Memerlukan klarifikasi atau penyesuaian (tidak ada draf baru)"
             : "Pembacaan selesai tanpa perubahan saldo atau stok",
   });
 
   return items.slice(0, 5);
 }
 
-function classifyRunOutcomeState(run: AgentRunRecord): {
+function classifyRunOutcomeState(
+  run: AgentRunRecord,
+  allApprovals: PendingApproval[]
+): {
   label: string;
   toneClass: string;
   kind: "hitl" | "infeasible" | "fallback" | "partial" | "done";
@@ -322,7 +471,91 @@ function classifyRunOutcomeState(run: AgentRunRecord): {
     typeof simStep.payload === "object" &&
     (simStep.payload as { feasible?: boolean }).feasible === false;
 
-  if (run.triggeredApprovalIds && run.triggeredApprovalIds.length > 0) {
+  const triggeredIds = run.triggeredApprovalIds ?? [];
+  if (triggeredIds.length > 0) {
+    const matched = resolveTriggeredDrafts(run, allApprovals);
+    if (matched.length > 0) {
+      const pendingCount = matched.filter((d) => d.status === "PENDING").length;
+      const approvedCount = matched.filter(
+        (d) => d.status === "APPROVED" || d.status === "EDITED_AND_APPROVED"
+      ).length;
+      const editedCount = matched.filter(
+        (d) => d.status === "EDITED_AND_APPROVED"
+      ).length;
+      const supersededCount = matched.filter(
+        (d) => d.status === "SUPERSEDED"
+      ).length;
+      const rejectedCount = matched.filter(
+        (d) => d.status === "REJECTED"
+      ).length;
+      const staleCount = matched.filter((d) => d.status === "STALE").length;
+      const cancelledCount = matched.filter(
+        (d) => d.status === "CANCELLED"
+      ).length;
+
+      if (pendingCount > 0 && approvedCount > 0) {
+        return {
+          label: `${approvedCount} disetujui, ${pendingCount} menunggu`,
+          toneClass: "border-blue-200 bg-[#EFF6FF] text-[#1D4ED8]",
+          kind: "hitl",
+        };
+      }
+      if (pendingCount > 0) {
+        return {
+          label:
+            pendingCount > 1
+              ? `${pendingCount} draf menunggu`
+              : "Menunggu persetujuan",
+          toneClass: "border-amber-300 bg-amber-50 text-[#92400E]",
+          kind: "hitl",
+        };
+      }
+      if (approvedCount === matched.length) {
+        return {
+          label:
+            editedCount > 0
+              ? "Disetujui dengan edit"
+              : approvedCount > 1
+                ? `${approvedCount} draf disetujui`
+                : "Disetujui",
+          toneClass: "border-emerald-300 bg-emerald-50 text-[#047857]",
+          kind: "done",
+        };
+      }
+      if (supersededCount === matched.length) {
+        return {
+          label: "Digantikan revisi",
+          toneClass: "border-blue-200 bg-[#EFF6FF] text-[#1D4ED8]",
+          kind: "done",
+        };
+      }
+      if (rejectedCount === matched.length) {
+        return {
+          label: "Ditolak pemilik",
+          toneClass: "border-rose-300 bg-rose-50 text-[#B91C1C]",
+          kind: "infeasible",
+        };
+      }
+      if (staleCount === matched.length) {
+        return {
+          label: "Kedaluwarsa (usang)",
+          toneClass: "border-slate-300 bg-slate-100 text-[#475569]",
+          kind: "partial",
+        };
+      }
+      if (cancelledCount === matched.length) {
+        return {
+          label: "Dibatalkan",
+          toneClass: "border-slate-300 bg-slate-100 text-[#475569]",
+          kind: "partial",
+        };
+      }
+      return {
+        label: "Draf telah diproses",
+        toneClass: "border-emerald-300 bg-emerald-50 text-[#047857]",
+        kind: "done",
+      };
+    }
     return {
       label: "Menunggu persetujuan",
       toneClass: "border-amber-300 bg-amber-50 text-[#92400E]",
@@ -336,7 +569,10 @@ function classifyRunOutcomeState(run: AgentRunRecord): {
       kind: "infeasible",
     };
   }
-  if (run.status === "FALLBACK_COMPLETED" || run.actualExecutionMode === "HYBRID_GEMINI_LOCAL") {
+  if (
+    run.status === "FALLBACK_COMPLETED" ||
+    run.actualExecutionMode === "HYBRID_GEMINI_LOCAL"
+  ) {
     return {
       label: "Fallback lokal terkontrol",
       toneClass: "border-indigo-200 bg-indigo-50 text-indigo-800",
@@ -345,7 +581,7 @@ function classifyRunOutcomeState(run: AgentRunRecord): {
   }
   if (run.status === "PARTIAL") {
     return {
-      label: "Parsial - perlu tinjauan",
+      label: "Perlu klarifikasi",
       toneClass: "border-amber-300 bg-amber-50 text-[#92400E]",
       kind: "partial",
     };
@@ -359,6 +595,9 @@ function classifyRunOutcomeState(run: AgentRunRecord): {
 
 export function ExecutionTracePanel({
   latestRun,
+  allApprovals = [],
+  purchaseOrders = [],
+  emailDispatches = [],
   isLoading,
   lastErrorMessage,
   generatedReports = [],
@@ -389,8 +628,14 @@ export function ExecutionTracePanel({
   }, [isLoading]);
 
   const evidenceFacts = useMemo(
-    () => (latestRun ? extractRecordedNumericEvidence(latestRun) : []),
-    [latestRun]
+    () =>
+      latestRun ? extractRecordedNumericEvidence(latestRun, allApprovals) : [],
+    [latestRun, allApprovals]
+  );
+
+  const triggeredLiveDrafts = useMemo(
+    () => (latestRun ? resolveTriggeredDrafts(latestRun, allApprovals) : []),
+    [latestRun, allApprovals]
   );
 
   const handleOfficeDownload = async (
@@ -527,9 +772,14 @@ export function ExecutionTracePanel({
       ? `Live Google Gemini (${latestRun.modelName})`
       : latestRun.actualExecutionMode === "HYBRID_GEMINI_LOCAL"
         ? `Gabungan Gemini + Lokal (${latestRun.modelName})`
-        : "Mesin Lokal Deterministik";
+        : latestRun.replanOfApprovalId ||
+            latestRun.modelName.includes("deterministic-revision-engine")
+          ? "Revisi Deterministik Lokal (aturan server)"
+          : latestRun.modelName === "server-policy-validator"
+            ? "Validasi Kebijakan Server"
+            : "Mesin Lokal Deterministik";
 
-  const outcomeBadge = classifyRunOutcomeState(latestRun);
+  const outcomeBadge = classifyRunOutcomeState(latestRun, allApprovals);
   const toolStepsCount = latestRun.steps.filter(
     (s) => s.type === "TOOL_CALL"
   ).length;
@@ -671,7 +921,89 @@ export function ExecutionTracePanel({
             </div>
           )}
 
-          <FormattedAgentReport content={latestRun.finalReply} />
+          {/* Live Status Per Draft ID (Separated cleanly from historical analysis snapshot) */}
+          {triggeredLiveDrafts.length > 0 && (
+            <div className="rounded-xl border border-[#D7E0EB] bg-white p-3.5">
+              <div className="text-xs font-bold text-[#0F172A]">
+                Kondisi terkini per draf ({triggeredLiveDrafts.length} ID)
+              </div>
+              <div className="mt-2 space-y-2">
+                {triggeredLiveDrafts.map((d) => {
+                  const st = describeApprovalLiveStatus(d.status);
+                  const linkedPo = d.resultingPoId
+                    ? purchaseOrders.find((p) => p.id === d.resultingPoId)
+                    : purchaseOrders.find((p) => p.approvalId === d.id);
+                  const linkedEmail =
+                    (d.dispatchId
+                      ? emailDispatches.find(
+                          (e) => e.dispatchId === d.dispatchId
+                        )
+                      : undefined) ??
+                    emailDispatches.find((e) => e.approvalId === d.id);
+                  const emailText = describeEmailShort(linkedEmail);
+                  return (
+                    <div
+                      key={d.id}
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs tabular-nums"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 font-semibold text-[#0F172A]">
+                          <span className="font-mono text-[#1D4ED8]">
+                            {d.id}
+                          </span>{" "}
+                          &bull; {d.title}
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-bold ${st.toneClass}`}
+                        >
+                          {st.label}
+                        </span>
+                      </div>
+                      {(linkedPo || emailText || d.supersededByApprovalId || d.resolutionNote) && (
+                        <div className="mt-1 space-y-0.5 text-[11px] text-[#475569]">
+                          {linkedPo && (
+                            <div>
+                              Dokumen:{" "}
+                              <strong className="font-mono text-[#0F172A]">
+                                {linkedPo.poNumber}
+                              </strong>{" "}
+                              ({formatRp(linkedPo.totalAmountRp)})
+                            </div>
+                          )}
+                          {d.supersededByApprovalId && (
+                            <div>
+                              Digantikan oleh{" "}
+                              <span className="font-mono font-semibold text-[#1D4ED8]">
+                                {d.supersededByApprovalId}
+                              </span>
+                            </div>
+                          )}
+                          {emailText && <div>{emailText}</div>}
+                          {d.resolutionNote && d.status !== "PENDING" && (
+                            <div>Catatan: {d.resolutionNote}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-1.5 text-xs">
+              <span className="font-bold text-[#475569]">
+                Saat analisis ({formatJakartaTime(latestRun.createdAt)})
+              </span>
+              {triggeredLiveDrafts.some((d) => d.status !== "PENDING") && (
+                <span className="text-[11px] text-[#475569]">
+                  Arsip ringkasan historis; lihat Kondisi terkini di atas
+                </span>
+              )}
+            </div>
+            <FormattedAgentReport content={latestRun.finalReply} />
+          </div>
 
           {printBlockedInfo && (
             <div

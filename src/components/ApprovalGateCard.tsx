@@ -6,6 +6,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Mail,
   RefreshCw,
@@ -13,7 +15,18 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { PendingApproval, Supplier } from "@/types/kasstok";
+import {
+  KasStokDatabase,
+  PendingApproval,
+  RiskEscalationConfirmation,
+} from "@/types/kasstok";
+import {
+  evaluateDiscountPolicy,
+  evaluatePoPolicy,
+  parseRevisionBudgetInput,
+  resolvePlanApprovalContext,
+  validateRiskEscalationConfirmation,
+} from "@/lib/agent/policy";
 import { formatRp } from "@/lib/pdf-po";
 
 export interface ApprovalResolveRequest {
@@ -29,6 +42,7 @@ export interface ApprovalResolveRequest {
   editedBroadcastMessage?: string;
   editedAlertSubject?: string;
   editedAlertBody?: string;
+  riskEscalationConfirm?: RiskEscalationConfirmation;
 }
 
 export interface ApprovalReviseRequest {
@@ -40,13 +54,10 @@ export interface ApprovalReviseRequest {
 }
 
 interface ApprovalGateCardProps {
+  db: KasStokDatabase;
   approval: PendingApproval;
   previousApproval?: PendingApproval;
-  suppliers?: Supplier[];
-  currentCashBalanceRp: number;
-  minSafeCashReserveRp: number;
-  maxAutoSpendRp: number;
-  maxAutoDiscountPercent: number;
+  resendConfigured: boolean;
   isBusyExternal?: boolean;
   onResolve: (payload: ApprovalResolveRequest) => Promise<void>;
   onRevise: (payload: ApprovalReviseRequest) => Promise<void>;
@@ -83,22 +94,36 @@ function buildDecisionHeadline(
   return `Kirim peringatan stok menipis (${approval.payload.items.length} SKU)`;
 }
 
+function formatSignedRpNoBreak(val: number): string {
+  const rounded = Math.round(val);
+  if (rounded < 0) return `-${formatRp(Math.abs(rounded))}`;
+  return formatRp(rounded);
+}
+
 export function ApprovalGateCard({
+  db,
   approval,
   previousApproval,
-  suppliers = [],
-  currentCashBalanceRp,
-  minSafeCashReserveRp,
-  maxAutoSpendRp,
-  maxAutoDiscountPercent,
+  resendConfigured,
   isBusyExternal = false,
   onResolve,
   onRevise,
 }: ApprovalGateCardProps) {
+  const currentCashBalanceRp = db.store.cashBalanceRp;
+  const minSafeCashReserveRp = db.guardrails.minSafeCashReserveRp;
+  const maxAutoSpendRp = db.guardrails.maxAutoSpendRp;
+  const maxAutoDiscountPercent = db.guardrails.maxAutoDiscountPercent;
+  const draftVersion = approval.draftVersion ?? 1;
+
   const [isEditing, setIsEditing] = useState(false);
   const [isRevisingPanelOpen, setIsRevisingPanelOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [resolutionNote, setResolutionNote] = useState("");
+  const [reviseInputError, setReviseInputError] = useState<string | null>(null);
+  const [riskConfirmState, setRiskConfirmState] =
+    useState<RiskEscalationConfirmation | null>(null);
+
   const [reviseBudgetRp, setReviseBudgetRp] = useState<string>(() => {
     if (approval.payload.kind === "CREATE_AND_SEND_PO") {
       const spend = approval.financialImpact.totalSpendRp;
@@ -160,8 +185,43 @@ export function ApprovalGateCard({
   const supplierRecord = useMemo(() => {
     if (approval.payload.kind !== "CREATE_AND_SEND_PO") return undefined;
     const supId = approval.payload.supplierId;
-    return suppliers.find((s) => s.id === supId);
-  }, [approval.payload, suppliers]);
+    return db.suppliers.find((s) => s.id === supId);
+  }, [approval.payload, db.suppliers]);
+
+  // Shared server/UI plan context and policy evaluation (single source of truth!)
+  const planCtx = useMemo(
+    () => resolvePlanApprovalContext(db, approval),
+    [db, approval]
+  );
+
+  const poEvaluation = useMemo(() => {
+    if (approval.payload.kind !== "CREATE_AND_SEND_PO") return null;
+    return evaluatePoPolicy({
+      db,
+      supplierId: approval.payload.supplierId,
+      items: approval.payload.items.map((item) => ({
+        productId: item.productId,
+        quantity: poQuantities[item.productId] ?? item.quantity,
+      })),
+      explicitCeilingRp: planCtx.planTargetBudgetRp,
+      planPaidSpendRp: planCtx.planPaidSpendRp,
+      draftCeilingRp: planCtx.draftCeilingRp,
+      planAlreadyCommittedRp: 0,
+      enforcePlanCeiling: true,
+    });
+  }, [db, approval.payload, poQuantities, planCtx]);
+
+  const discountEvaluation = useMemo(() => {
+    if (approval.payload.kind !== "APPLY_DEADSTOCK_DISCOUNT") return null;
+    return evaluateDiscountPolicy({
+      db,
+      items: approval.payload.items.map((item) => ({
+        productId: item.productId,
+        discountPercent:
+          discounts[item.productId] ?? item.proposedDiscountPercent,
+      })),
+    });
+  }, [db, approval.payload, discounts]);
 
   const spendableRoomRp = Math.max(
     0,
@@ -183,66 +243,21 @@ export function ApprovalGateCard({
       ? currentCashBalanceRp - liveTotalSpendRp
       : currentCashBalanceRp;
 
-  const moqViolations = useMemo(() => {
-    if (approval.payload.kind !== "CREATE_AND_SEND_PO" || !supplierRecord) {
-      return [] as string[];
-    }
-    const msgs: string[] = [];
-    for (const item of approval.payload.items) {
-      const qty = poQuantities[item.productId] ?? item.quantity;
-      const offer = supplierRecord.offers.find(
-        (o) => o.productId === item.productId
-      );
-      if (offer && qty < offer.moq) {
-        msgs.push(
-          `${item.sku}: jumlah ${qty} di bawah MOQ pemasok (${offer.moq} unit).`
-        );
-      }
-      if (!Number.isInteger(qty) || qty < 1) {
-        msgs.push(`${item.sku}: jumlah wajib bilangan bulat minimal 1.`);
-      }
-    }
-    return msgs;
-  }, [approval.payload, poQuantities, supplierRecord]);
-
-  const exceedsTotalCash =
-    approval.payload.kind === "CREATE_AND_SEND_PO" &&
-    liveTotalSpendRp > currentCashBalanceRp;
-
   const dipsBelowReserve =
     approval.payload.kind === "CREATE_AND_SEND_PO" &&
     liveCashAfterRp < minSafeCashReserveRp;
 
-  const reserveShortfallRp = dipsBelowReserve
-    ? minSafeCashReserveRp - liveCashAfterRp
-    : 0;
+  // Active ceiling shown to owner (distinct from spendable room)
+  const ownerCeilingRp =
+    planCtx.draftCeilingRp ?? planCtx.planTargetBudgetRp ?? null;
+  const effectiveApprovalLimitRp =
+    poEvaluation?.effectiveCeilingRp ?? spendableRoomRp;
+  const remainingCeilingAfterEditRp =
+    ownerCeilingRp !== null
+      ? effectiveApprovalLimitRp - liveTotalSpendRp
+      : null;
 
-  const exceedsRiskEscalation =
-    approval.payload.kind === "CREATE_AND_SEND_PO" &&
-    liveTotalSpendRp > maxAutoSpendRp;
-
-  const discountViolations = useMemo(() => {
-    if (approval.payload.kind !== "APPLY_DEADSTOCK_DISCOUNT") {
-      return [] as string[];
-    }
-    const msgs: string[] = [];
-    for (const item of approval.payload.items) {
-      const pct = discounts[item.productId] ?? item.proposedDiscountPercent;
-      const discounted = Math.round(item.originalPriceRp * (1 - pct / 100));
-      if (pct < 1 || pct > maxAutoDiscountPercent) {
-        msgs.push(
-          `${item.sku}: diskon ${pct}% di luar plafon keras promo demo (1%-${maxAutoDiscountPercent}%).`
-        );
-      } else if (discounted <= item.costPriceRp) {
-        msgs.push(
-          `${item.sku}: harga promo ${formatRp(discounted)} tidak boleh <= HPP (${formatRp(item.costPriceRp)}).`
-        );
-      }
-    }
-    return msgs;
-  }, [approval.payload, discounts, maxAutoDiscountPercent]);
-
-  const emailInvalid = !/^[a-z0-9._%+-]+@demo\.kasstok\.id$/i.test(
+  const emailInvalid = !/^[a-z0-9._+-]{1,48}@demo\.kasstok\.id$/i.test(
     recipientEmail.trim()
   );
 
@@ -252,93 +267,179 @@ export function ApprovalGateCard({
       "Alamat email tampilan harus memakai domain sintetis @demo.kasstok.id."
     );
   }
-  if (exceedsTotalCash) {
+  if (planCtx.requiresRecalculation) {
     blockingReasons.push(
-      `Nilai PO (${formatRp(liveTotalSpendRp)}) melebihi saldo kas aktif (${formatRp(currentCashBalanceRp)}).`
-    );
-  } else if (dipsBelowReserve) {
-    blockingReasons.push(
-      `Sisa kas (${formatRp(liveCashAfterRp)}) menembus cadangan minimum (${formatRp(minSafeCashReserveRp)}) sebesar ${formatRp(reserveShortfallRp)}. Gunakan Revisi Ulang atau kurangi jumlah.`
+      planCtx.recalculationReason ||
+        "Draf lama perlu dihitung ulang lewat Revisi Ulang sebelum disetujui."
     );
   }
-  blockingReasons.push(...moqViolations, ...discountViolations);
+  if (poEvaluation && !poEvaluation.allowed) {
+    blockingReasons.push(...poEvaluation.errors);
+  }
+  if (discountEvaluation && !discountEvaluation.allowed) {
+    blockingReasons.push(...discountEvaluation.errors);
+  }
 
+  // Risk escalation confirmation: bound strictly to (approval.id, draftVersion, liveTotalSpendRp)
+  // Expires automatically after any edit because liveTotalSpendRp changes!
+  const riskCheck = useMemo(() => {
+    if (approval.payload.kind !== "CREATE_AND_SEND_PO") {
+      return { required: false, valid: true };
+    }
+    return validateRiskEscalationConfirmation({
+      approvalId: approval.id,
+      draftVersion,
+      totalSpendRp: liveTotalSpendRp,
+      maxAutoSpendRp,
+      confirmation: riskConfirmState,
+    });
+  }, [
+    approval.payload.kind,
+    approval.id,
+    draftVersion,
+    liveTotalSpendRp,
+    maxAutoSpendRp,
+    riskConfirmState,
+  ]);
+
+  const hardBlocked = blockingReasons.length > 0;
+  const needsExtraRiskConfirm = !hardBlocked && riskCheck.required;
   const approveBlocked =
-    isSubmitting || isBusyExternal || blockingReasons.length > 0;
+    isSubmitting ||
+    isBusyExternal ||
+    hardBlocked ||
+    (riskCheck.required && !riskCheck.valid);
 
   const decisionHeadline = buildDecisionHeadline(approval, poQuantities);
 
-  // Build structured revision comparison (plafon, pemasok, unit, nilai, hari kirim, alasan)
+  // Check if owner has edited PO quantities from the revised/current draft
+  const hasOwnerQtyEdit =
+    approval.payload.kind === "CREATE_AND_SEND_PO" &&
+    approval.payload.items.some(
+      (i) => (poQuantities[i.productId] ?? i.quantity) !== i.quantity
+    );
+
+  // P1 Structured comparison: Usulan awal -> Hasil revisi -> Edit pemilik
   const revisionComparison = useMemo(() => {
-    if (!approval.supersedesApprovalId) return null;
-    if (
-      approval.payload.kind === "CREATE_AND_SEND_PO" &&
+    if (approval.payload.kind !== "CREATE_AND_SEND_PO") {
+      if (approval.revisionChanges && approval.revisionChanges.length > 0) {
+        return {
+          mode: "SIMPLE" as const,
+          alasan:
+            approval.revisionReason || approval.revisionChanges.join("; "),
+        };
+      }
+      return null;
+    }
+
+    const curItems = approval.payload.items;
+    const curUnits = curItems.reduce((s, i) => s + i.quantity, 0);
+    const curVal = curItems.reduce((s, i) => s + i.subtotalRp, 0);
+    const curMoqList = curItems
+      .map((i) => {
+        const off = supplierRecord?.offers.find(
+          (o) => o.productId === i.productId
+        );
+        return off ? `${i.sku}: MOQ ${off.moq}` : null;
+      })
+      .filter(Boolean);
+
+    const editedUnits = curItems.reduce(
+      (s, i) => s + (poQuantities[i.productId] ?? i.quantity),
+      0
+    );
+
+    if (!approval.supersedesApprovalId && !hasOwnerQtyEdit) {
+      return null;
+    }
+
+    const prevPo =
       previousApproval?.payload.kind === "CREATE_AND_SEND_PO"
-    ) {
-      const oldUnits = previousApproval.payload.items.reduce(
-        (s, i) => s + i.quantity,
-        0
-      );
-      const newUnits = approval.payload.items.reduce(
-        (s, i) => s + i.quantity,
-        0
-      );
-      const oldVal = previousApproval.payload.items.reduce(
-        (s, i) => s + i.subtotalRp,
-        0
-      );
-      const newVal = approval.payload.items.reduce(
-        (s, i) => s + i.subtotalRp,
-        0
-      );
-      return {
-        plafon:
-          previousApproval.payload.targetBudgetRp !== undefined &&
-          approval.payload.targetBudgetRp !== undefined
-            ? `${formatRp(previousApproval.payload.targetBudgetRp)} -> ${formatRp(approval.payload.targetBudgetRp)}`
-            : approval.payload.targetBudgetRp !== undefined
-              ? formatRp(approval.payload.targetBudgetRp)
-              : "Sesuai ruang kas",
-        pemasok: `${previousApproval.payload.supplierName} (${previousApproval.payload.supplierCity}) -> ${approval.payload.supplierName} (${approval.payload.supplierCity})`,
-        unit: `${oldUnits} unit -> ${newUnits} unit`,
-        nilai: `${formatRp(oldVal)} -> ${formatRp(newVal)}`,
-        hariKirim: `${previousApproval.payload.leadTimeDays} hari -> ${approval.payload.leadTimeDays} hari`,
-        alasan:
-          approval.revisionReason ||
-          approval.revisionChanges?.join("; ") ||
-          "Penyesuaian plafon anggaran dan syarat MOQ.",
-      };
-    }
-    if (approval.revisionChanges && approval.revisionChanges.length > 0) {
-      return {
-        plafon:
-          approval.payload.kind === "CREATE_AND_SEND_PO" &&
-          approval.payload.targetBudgetRp !== undefined
-            ? formatRp(approval.payload.targetBudgetRp)
-            : "-",
-        pemasok:
-          approval.payload.kind === "CREATE_AND_SEND_PO"
-            ? `${approval.payload.supplierName} (${approval.payload.supplierCity})`
-            : "-",
-        unit:
-          approval.payload.kind === "CREATE_AND_SEND_PO"
-            ? `${approval.payload.items.reduce((s, i) => s + i.quantity, 0)} unit`
-            : "-",
-        nilai: formatRp(approval.financialImpact.totalSpendRp),
-        hariKirim:
-          approval.payload.kind === "CREATE_AND_SEND_PO"
-            ? `${approval.payload.leadTimeDays} hari`
-            : "-",
-        alasan:
-          approval.revisionReason || approval.revisionChanges.join("; "),
-      };
-    }
-    return null;
-  }, [approval, previousApproval]);
+        ? previousApproval.payload
+        : null;
+    const prevSupplier = prevPo
+      ? db.suppliers.find((s) => s.id === prevPo.supplierId)
+      : undefined;
+    const prevUnits = prevPo
+      ? prevPo.items.reduce((s, i) => s + i.quantity, 0)
+      : null;
+    const prevVal = prevPo
+      ? prevPo.items.reduce((s, i) => s + i.subtotalRp, 0)
+      : null;
+    const prevMoqList = prevPo
+      ? prevPo.items
+          .map((i) => {
+            const off = prevSupplier?.offers.find(
+              (o) => o.productId === i.productId
+            );
+            return off ? `${i.sku}: MOQ ${off.moq}` : null;
+          })
+          .filter(Boolean)
+      : [];
+
+    const prevCeiling = prevPo?.targetBudgetRp;
+    const curCeiling = ownerCeilingRp;
+
+    return {
+      mode: "PO_COMPARE" as const,
+      hasPrevious: Boolean(prevPo),
+      plafon:
+        prevCeiling !== undefined && curCeiling !== null
+          ? `${formatRp(prevCeiling)} -> ${formatRp(curCeiling)}`
+          : curCeiling !== null
+            ? formatRp(curCeiling)
+            : "Sesuai ruang kas",
+      pemasok: prevPo
+        ? `${prevPo.supplierName} (${prevPo.supplierCity}) -> ${approval.payload.supplierName} (${approval.payload.supplierCity})`
+        : `${approval.payload.supplierName} (${approval.payload.supplierCity})`,
+      moq:
+        prevMoqList.length > 0 && curMoqList.length > 0
+          ? `${prevMoqList.join(", ")} -> ${curMoqList.join(", ")}`
+          : curMoqList.join(", ") || "-",
+      unit: prevUnits !== null
+        ? hasOwnerQtyEdit
+          ? `${prevUnits} -> ${curUnits} -> ${editedUnits} unit (edit pemilik)`
+          : `${prevUnits} unit -> ${curUnits} unit`
+        : `${curUnits} unit -> ${editedUnits} unit (edit pemilik)`,
+      nilai: prevVal !== null
+        ? hasOwnerQtyEdit
+          ? `${formatRp(prevVal)} -> ${formatRp(curVal)} -> ${formatRp(liveTotalSpendRp)}`
+          : `${formatRp(prevVal)} -> ${formatRp(curVal)}`
+        : `${formatRp(curVal)} -> ${formatRp(liveTotalSpendRp)}`,
+      sisaPlafon:
+        remainingCeilingAfterEditRp !== null
+          ? remainingCeilingAfterEditRp >= 0
+            ? formatRp(remainingCeilingAfterEditRp)
+            : `Melampaui ${formatRp(Math.abs(remainingCeilingAfterEditRp))}`
+          : "Tidak ditetapkan",
+      hariKirim: prevPo
+        ? `${prevPo.leadTimeDays} hari -> ${approval.payload.leadTimeDays} hari`
+        : `${approval.payload.leadTimeDays} hari`,
+      risikoJeda:
+        approval.payload.projectedGapDays !== undefined &&
+        approval.payload.projectedGapDays !== null
+          ? `~${approval.payload.projectedGapDays} hari (cakupan ~${approval.payload.daysOfCover ?? "-"} hari)`
+          : "-",
+      alasan:
+        approval.revisionReason ||
+        approval.revisionChanges?.join("; ") ||
+        "Penyesuaian kuantitas atau plafon oleh pemilik.",
+    };
+  }, [
+    approval,
+    previousApproval,
+    supplierRecord,
+    db.suppliers,
+    poQuantities,
+    hasOwnerQtyEdit,
+    ownerCeilingRp,
+    liveTotalSpendRp,
+    remainingCeilingAfterEditRp,
+  ]);
 
   const handleDecision = async (decision: "APPROVE" | "REJECT") => {
     if (isSubmitting || isBusyExternal) return;
-    if (decision === "APPROVE" && blockingReasons.length > 0) return;
+    if (decision === "APPROVE" && approveBlocked) return;
     setIsSubmitting(true);
     const requestId = makeClientRequestId();
     try {
@@ -347,7 +448,7 @@ export function ApprovalGateCard({
           approvalId: approval.id,
           decision,
           requestId,
-          draftVersion: approval.draftVersion ?? 1,
+          draftVersion,
           resolutionNote,
           editedRecipientEmail: recipientEmail,
           editedPoItems: approval.payload.items.map((i) => ({
@@ -355,13 +456,22 @@ export function ApprovalGateCard({
             quantity: poQuantities[i.productId] ?? i.quantity,
           })),
           editedPoNotes: poNotes,
+          riskEscalationConfirm:
+            decision === "APPROVE" && riskCheck.required && riskCheck.valid
+              ? {
+                  confirmed: true,
+                  approvalId: approval.id,
+                  draftVersion,
+                  totalSpendRp: liveTotalSpendRp,
+                }
+              : undefined,
         });
       } else if (approval.payload.kind === "SEND_LOW_STOCK_EMAIL") {
         await onResolve({
           approvalId: approval.id,
           decision,
           requestId,
-          draftVersion: approval.draftVersion ?? 1,
+          draftVersion,
           resolutionNote,
           editedRecipientEmail: recipientEmail,
           editedAlertSubject: alertSubject,
@@ -372,7 +482,7 @@ export function ApprovalGateCard({
           approvalId: approval.id,
           decision,
           requestId,
-          draftVersion: approval.draftVersion ?? 1,
+          draftVersion,
           resolutionNote,
           editedRecipientEmail: recipientEmail,
           editedDiscounts: approval.payload.items.map((i) => ({
@@ -390,12 +500,25 @@ export function ApprovalGateCard({
 
   const handleReviseClick = async () => {
     if (isSubmitting || isBusyExternal) return;
-    setIsSubmitting(true);
-    try {
-      if (approval.payload.kind === "CREATE_AND_SEND_PO") {
-        const cleanedDigits = reviseBudgetRp.replace(/[^\d]/g, "");
-        const parsedBudget =
-          cleanedDigits.length > 0 ? Number(cleanedDigits) : undefined;
+    setReviseInputError(null);
+
+    if (approval.payload.kind === "CREATE_AND_SEND_PO") {
+      const parsed = parseRevisionBudgetInput(reviseBudgetRp);
+      if (parsed.status === "INVALID") {
+        setReviseInputError(parsed.reason);
+        return;
+      }
+      if (parsed.status === "EMPTY" && !resolutionNote.trim()) {
+        setReviseInputError(
+          "Isi Anggaran Revisi (Rp) atau tuliskan nominal plafon pada catatan (misal 350000, 350rb, atau Rp0,35 juta)."
+        );
+        return;
+      }
+
+      const parsedBudget =
+        parsed.status === "VALID" ? parsed.amountRp : undefined;
+      setIsSubmitting(true);
+      try {
         await onRevise({
           approvalId: approval.id,
           reason:
@@ -406,11 +529,23 @@ export function ApprovalGateCard({
           maxBudgetRp: parsedBudget,
           productIds: approval.payload.items.map((i) => i.productId),
         });
-      } else if (approval.payload.kind === "APPLY_DEADSTOCK_DISCOUNT") {
-        const parsedPct =
-          reviseDiscountPct.trim() !== ""
-            ? Math.round(Number(reviseDiscountPct))
-            : undefined;
+      } finally {
+        setIsSubmitting(false);
+      }
+    } else if (approval.payload.kind === "APPLY_DEADSTOCK_DISCOUNT") {
+      const trimmed = reviseDiscountPct.trim();
+      if (trimmed !== "") {
+        const num = Number(trimmed);
+        if (!Number.isInteger(num) || num < 1 || num > maxAutoDiscountPercent) {
+          setReviseInputError(
+            `Diskon revisi harus bilangan bulat antara 1% sampai ${maxAutoDiscountPercent}%.`
+          );
+          return;
+        }
+      }
+      const parsedPct = trimmed !== "" ? Number(trimmed) : undefined;
+      setIsSubmitting(true);
+      try {
         await onRevise({
           approvalId: approval.id,
           reason:
@@ -420,14 +555,18 @@ export function ApprovalGateCard({
               : ""),
           maxDiscountPercent: parsedPct,
         });
+      } finally {
+        setIsSubmitting(false);
       }
-    } finally {
-      setIsSubmitting(false);
     }
   };
 
   const isBlockedStyle =
-    approval.riskLevel === "CRITICAL" || blockingReasons.length > 0;
+    approval.riskLevel === "CRITICAL" || hardBlocked;
+  const shortReason =
+    approval.agentReasoning.length > 130
+      ? `${approval.agentReasoning.slice(0, 127).trimEnd()}...`
+      : approval.agentReasoning;
 
   return (
     <article
@@ -439,7 +578,7 @@ export function ApprovalGateCard({
       {/* 1. Decision Headline & Draft Status */}
       <div className="flex flex-wrap items-start justify-between gap-2.5 border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3.5">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${
                 isBlockedStyle
@@ -453,17 +592,12 @@ export function ApprovalGateCard({
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               )}
               <span>
-                {blockingReasons.length > 0
-                  ? "Diblokir kebijakan"
-                  : "Menunggu persetujuan"}
+                {hardBlocked ? "Diblokir kebijakan" : "Menunggu persetujuan"}
               </span>
             </span>
-            <span className="font-mono text-xs text-[#475569]">
-              {approval.id}
-            </span>
             {approval.supersedesApprovalId && (
-              <span className="rounded-md border border-blue-200 bg-[#EFF6FF] px-2 py-0.5 font-mono text-xs font-semibold text-[#1D4ED8]">
-                Revisi dari {approval.supersedesApprovalId}
+              <span className="rounded-md border border-blue-200 bg-[#EFF6FF] px-2 py-0.5 text-xs font-semibold text-[#1D4ED8]">
+                Revisi #{approval.revisionCount ?? 1}
               </span>
             )}
           </div>
@@ -493,11 +627,13 @@ export function ApprovalGateCard({
       </div>
 
       <div className="space-y-3.5 p-4">
-        {/* 2. Revision Diff Summary (plafon, pemasok, unit, nilai, hari kirim, alasan) */}
-        {revisionComparison && (
+        {/* 2. P1 Comparison: Usulan awal -> Hasil revisi -> Edit pemilik */}
+        {revisionComparison && revisionComparison.mode === "PO_COMPARE" && (
           <div className="rounded-xl border border-blue-200 bg-[#EFF6FF]/75 p-3 text-xs text-[#0F172A]">
             <div className="font-bold text-[#1D4ED8]">
-              Perubahan dari rencana sebelumnya
+              {revisionComparison.hasPrevious
+                ? "Perbandingan usulan awal, revisi & edit pemilik"
+                : "Ringkasan penyesuaian edit pemilik"}
             </div>
             <dl className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2 tabular-nums">
               <div>
@@ -507,9 +643,16 @@ export function ApprovalGateCard({
                 </dd>
               </div>
               <div>
-                <dt className="font-semibold text-[#475569]">Hari kirim</dt>
-                <dd className="font-medium text-[#0F172A]">
-                  {revisionComparison.hariKirim}
+                <dt className="font-semibold text-[#475569]">Sisa plafon</dt>
+                <dd
+                  className={`font-bold ${
+                    remainingCeilingAfterEditRp !== null &&
+                    remainingCeilingAfterEditRp < 0
+                      ? "text-[#B91C1C]"
+                      : "text-[#047857]"
+                  }`}
+                >
+                  {revisionComparison.sisaPlafon}
                 </dd>
               </div>
               <div className="sm:col-span-2">
@@ -519,15 +662,33 @@ export function ApprovalGateCard({
                 </dd>
               </div>
               <div>
+                <dt className="font-semibold text-[#475569]">Minimum pembelian</dt>
+                <dd className="font-medium text-[#0F172A]">
+                  {revisionComparison.moq}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-semibold text-[#475569]">Hari kirim</dt>
+                <dd className="font-medium text-[#0F172A]">
+                  {revisionComparison.hariKirim}
+                </dd>
+              </div>
+              <div>
                 <dt className="font-semibold text-[#475569]">Unit</dt>
                 <dd className="font-medium text-[#0F172A]">
                   {revisionComparison.unit}
                 </dd>
               </div>
               <div>
-                <dt className="font-semibold text-[#475569]">Nilai</dt>
+                <dt className="font-semibold text-[#475569]">Nilai PO</dt>
                 <dd className="font-bold text-[#1D4ED8]">
                   {revisionComparison.nilai}
+                </dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="font-semibold text-[#475569]">Risiko jeda</dt>
+                <dd className="font-medium text-[#0F172A]">
+                  {revisionComparison.risikoJeda}
                 </dd>
               </div>
               <div className="sm:col-span-2">
@@ -538,10 +699,50 @@ export function ApprovalGateCard({
           </div>
         )}
 
-        {/* 3. Concise Selection Reason (not repeated across panels) */}
-        <div className="text-sm leading-relaxed text-[#475569]">
-          <span className="font-semibold text-[#0F172A]">Alasan pemilihan: </span>
-          {approval.agentReasoning}
+        {revisionComparison && revisionComparison.mode === "SIMPLE" && (
+          <div className="rounded-xl border border-blue-200 bg-[#EFF6FF]/75 p-3 text-xs text-[#0F172A]">
+            <div className="font-bold text-[#1D4ED8]">
+              Perubahan dari rencana sebelumnya
+            </div>
+            <p className="mt-1">{revisionComparison.alasan}</p>
+          </div>
+        )}
+
+        {/* 3. Concise Selection Reason + Collapsible Full Reason & IDs (P2) */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-xs leading-relaxed text-[#475569]">
+          <div>
+            <span className="font-semibold text-[#0F172A]">Alasan ringkas: </span>
+            {shortReason}
+          </div>
+          <button
+            type="button"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((v) => !v)}
+            className="mt-1.5 inline-flex items-center gap-1 font-semibold text-[#1D4ED8] hover:underline"
+          >
+            {detailsOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {detailsOpen
+                ? "Sembunyikan rincian alasan & ID"
+                : "Lihat rincian alasan & ID"}
+            </span>
+          </button>
+          {detailsOpen && (
+            <div className="mt-2 space-y-1.5 border-t border-[#D7E0EB] pt-2 text-xs text-[#0F172A]">
+              <p className="text-[#475569]">{approval.agentReasoning}</p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] text-[#475569]">
+                <span>ID draf: {approval.id} (v{draftVersion})</span>
+                {approval.planId && <span>Rencana: {approval.planId}</span>}
+                {approval.supersedesApprovalId && (
+                  <span>Menggantikan: {approval.supersedesApprovalId}</span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {approval.resolutionNote && approval.status === "PENDING" && (
@@ -550,60 +751,83 @@ export function ApprovalGateCard({
           </div>
         )}
 
-        {/* 4. Cash Impact Unified 4-Box View (Kas sebelum, Nominal, Sisa kas, Cadangan) */}
+        {/* 4. Cash & Ceiling Impact Box: Container-Query Responsive (1 -> 2 -> 4 cols ONLY when width fits!) */}
         {approval.payload.kind === "CREATE_AND_SEND_PO" && (
-          <div className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3">
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-1 text-xs font-semibold text-[#475569]">
-              <span>Dampak kas atas keputusan ini</span>
-              <span className="tabular-nums text-[#047857]">
-                Ruang belanja: {formatRp(spendableRoomRp)}
+          <div className="@container rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-semibold text-[#475569] tabular-nums">
+              <span>Dampak kas &amp; plafon</span>
+              <span className="whitespace-nowrap text-[#047857]">
+                Ruang kas: {formatRp(spendableRoomRp)}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
-              <div className="rounded-lg border border-[#D7E0EB] bg-white p-2">
+
+            {ownerCeilingRp !== null && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-lg border border-blue-200 bg-[#EFF6FF] px-2.5 py-2 text-xs tabular-nums">
+                <div className="text-[#0F172A]">
+                  Plafon pemilik:{" "}
+                  <strong className="whitespace-nowrap text-[#1D4ED8]">
+                    {formatRp(ownerCeilingRp)}
+                  </strong>
+                  {planCtx.planPaidSpendRp > 0 && (
+                    <span className="ml-1.5 text-[#475569]">
+                      (terpakai{" "}
+                      <span className="whitespace-nowrap font-semibold">
+                        {formatRp(planCtx.planPaidSpendRp)}
+                      </span>
+                      )
+                    </span>
+                  )}
+                </div>
+                <div
+                  className={`whitespace-nowrap font-bold ${
+                    remainingCeilingAfterEditRp !== null &&
+                    remainingCeilingAfterEditRp < 0
+                      ? "text-[#B91C1C]"
+                      : "text-[#047857]"
+                  }`}
+                >
+                  {remainingCeilingAfterEditRp !== null &&
+                  remainingCeilingAfterEditRp < 0
+                    ? `Melampaui ${formatRp(Math.abs(remainingCeilingAfterEditRp))}`
+                    : `Sisa plafon: ${formatRp(Math.max(0, remainingCeilingAfterEditRp ?? 0))}`}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2 @[250px]:grid-cols-2 @[600px]:grid-cols-4 tabular-nums">
+              <div className="min-w-0 rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-2">
                 <div className="text-xs text-[#475569]">Kas sebelum</div>
-                <div className="mt-0.5 text-sm font-bold text-[#0F172A]">
+                <div className="mt-0.5 whitespace-nowrap text-sm font-bold text-[#0F172A]">
                   {formatRp(currentCashBalanceRp)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#D7E0EB] bg-white p-2">
+              <div className="min-w-0 rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-2">
                 <div className="text-xs text-[#475569]">Nominal PO</div>
-                <div className="mt-0.5 text-sm font-bold text-[#92400E]">
-                  -{formatRp(liveTotalSpendRp)}
+                <div className="mt-0.5 whitespace-nowrap text-sm font-bold text-[#92400E]">
+                  {formatSignedRpNoBreak(-liveTotalSpendRp)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#D7E0EB] bg-white p-2">
+              <div className="min-w-0 rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-2">
                 <div className="text-xs text-[#475569]">Sisa kas</div>
                 <div
-                  className={`mt-0.5 text-sm font-bold ${
+                  className={`mt-0.5 whitespace-nowrap text-sm font-bold ${
                     dipsBelowReserve ? "text-[#B91C1C]" : "text-[#1D4ED8]"
                   }`}
                 >
                   {formatRp(liveCashAfterRp)}
                 </div>
               </div>
-              <div className="rounded-lg border border-[#D7E0EB] bg-white p-2">
+              <div className="min-w-0 rounded-lg border border-[#D7E0EB] bg-white px-2.5 py-2">
                 <div className="text-xs text-[#475569]">Cadangan min.</div>
-                <div className="mt-0.5 text-sm font-bold text-[#0F172A]">
+                <div className="mt-0.5 whitespace-nowrap text-sm font-bold text-[#0F172A]">
                   {formatRp(minSafeCashReserveRp)}
                 </div>
               </div>
             </div>
-
-            {exceedsRiskEscalation && !dipsBelowReserve && (
-              <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-[#92400E]">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  Eskalasi risiko: nilai PO melampaui ambang eskalasi{" "}
-                  <strong>{formatRp(maxAutoSpendRp)}</strong>. Periksa kembali
-                  sebelum menyetujui.
-                </span>
-              </div>
-            )}
           </div>
         )}
 
-        {/* 5. Synthetic Recipient */}
+        {/* 5. Synthetic Recipient & Actual Delivery Mode */}
         <div className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] px-3 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <label
@@ -611,13 +835,21 @@ export function ApprovalGateCard({
               className="inline-flex items-center gap-1.5 font-semibold text-[#475569]"
             >
               <Mail className="h-3.5 w-3.5 shrink-0 text-[#1D4ED8]" aria-hidden="true" />
-              <span>Penerima sintetis (Resend)</span>
+              <span>Tujuan sintetis</span>
             </label>
             {!isEditing && (
               <span className="break-all font-mono text-xs font-semibold text-[#1D4ED8]">
                 {recipientEmail}
               </span>
             )}
+          </div>
+          <div className="mt-1 text-[11px] text-[#475569]">
+            Mode surel:{" "}
+            <strong className="text-[#0F172A]">
+              {resendConfigured
+                ? "Kotak uji terkendali server (Resend)"
+                : "Simulasi lokal (tidak dikirim ke alamat nyata)"}
+            </strong>
           </div>
           {isEditing && (
             <input
@@ -695,7 +927,7 @@ export function ApprovalGateCard({
                       </div>
                       <div className="text-right">
                         <div className="text-xs text-[#475569]">Subtotal</div>
-                        <div className="text-sm font-bold text-[#0F172A]">
+                        <div className="whitespace-nowrap text-sm font-bold text-[#0F172A]">
                           {formatRp(qty * item.unitPriceRp)}
                         </div>
                       </div>
@@ -715,15 +947,18 @@ export function ApprovalGateCard({
                           min={1}
                           max={10000}
                           value={qty}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextVal = Math.max(
+                              0,
+                              Math.round(Number(e.target.value || 0))
+                            );
                             setPoQuantities((prev) => ({
                               ...prev,
-                              [item.productId]: Math.max(
-                                0,
-                                Math.round(Number(e.target.value || 0))
-                              ),
-                            }))
-                          }
+                              [item.productId]: nextVal,
+                            }));
+                            // Expire any prior risk confirmation immediately on edit
+                            setRiskConfirmState(null);
+                          }}
                           className="min-h-[40px] w-24 rounded-lg border border-[#1D4ED8] bg-white px-2.5 py-1 text-center font-mono text-sm font-bold text-[#0F172A]"
                         />
                       ) : (
@@ -942,8 +1177,8 @@ export function ApprovalGateCard({
           </div>
         )}
 
-        {/* Inline Blocking Policy Explanation right next to numbers & actions */}
-        {blockingReasons.length > 0 && (
+        {/* Inline Blocking Policy Explanation (Hard Limits - cannot be bypassed by extra confirmation) */}
+        {hardBlocked && (
           <div
             role="alert"
             className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-[#B91C1C]"
@@ -971,7 +1206,44 @@ export function ApprovalGateCard({
           </div>
         )}
 
-        {/* 7. Revision Inputs (Expandable or visible when revising) + Owner Note */}
+        {/* Bound Extra Risk Escalation Confirmation (> maxAutoSpendRp, expires on edit!) */}
+        {needsExtraRiskConfirm && (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-[#92400E]">
+            <input
+              type="checkbox"
+              checked={riskCheck.valid}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  setRiskConfirmState({
+                    confirmed: true,
+                    approvalId: approval.id,
+                    draftVersion,
+                    totalSpendRp: liveTotalSpendRp,
+                  });
+                } else {
+                  setRiskConfirmState(null);
+                }
+              }}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[#92400E]"
+            />
+            <span className="leading-relaxed">
+              <strong>Konfirmasi ekstra eskalasi risiko:</strong> Nilai PO{" "}
+              <strong className="whitespace-nowrap">
+                {formatRp(liveTotalSpendRp)}
+              </strong>{" "}
+              melampaui ambang eskalasi{" "}
+              <strong className="whitespace-nowrap">
+                {formatRp(maxAutoSpendRp)}
+              </strong>
+              . Saya mengonfirmasi persetujuan draf{" "}
+              <span className="font-mono">{approval.id}</span> (v{draftVersion})
+              untuk nominal ini (konfirmasi kedaluwarsa otomatis bila jumlah
+              diubah).
+            </span>
+          </label>
+        )}
+
+        {/* 7. Revision Inputs + Owner Note */}
         <div className="space-y-3 border-t border-[#D7E0EB] pt-3.5">
           {approval.payload.kind !== "SEND_LOW_STOCK_EMAIL" && (
             <div className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-3">
@@ -981,20 +1253,22 @@ export function ApprovalGateCard({
                     htmlFor={`revise-budget-${approval.id}`}
                     className="block text-xs font-semibold text-[#0F172A]"
                   >
-                    Anggaran Revisi (Rp) - opsional untuk Revisi Ulang
+                    Anggaran Revisi (Rp) - untuk Revisi Ulang eksplisit
                   </label>
                   <div className="mt-1.5 flex flex-wrap items-center gap-2">
                     <input
                       id={`revise-budget-${approval.id}`}
-                      type="number"
-                      min={0}
-                      step={50000}
+                      type="text"
+                      inputMode="decimal"
                       value={reviseBudgetRp}
-                      onChange={(e) => setReviseBudgetRp(e.target.value)}
+                      onChange={(e) => {
+                        setReviseBudgetRp(e.target.value);
+                        setReviseInputError(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") e.preventDefault();
                       }}
-                      placeholder="Contoh: 350000"
+                      placeholder="Contoh: 350000, 350rb, atau Rp0,35 juta"
                       className="min-h-[40px] flex-1 rounded-xl border border-[#D7E0EB] bg-white px-3 py-1.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums"
                     />
                     {isRevisingPanelOpen && (
@@ -1024,13 +1298,25 @@ export function ApprovalGateCard({
                     min={1}
                     max={maxAutoDiscountPercent}
                     value={reviseDiscountPct}
-                    onChange={(e) => setReviseDiscountPct(e.target.value)}
+                    onChange={(e) => {
+                      setReviseDiscountPct(e.target.value);
+                      setReviseInputError(null);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") e.preventDefault();
                     }}
                     placeholder="Contoh: 10"
                     className="mt-1.5 min-h-[40px] w-full rounded-xl border border-[#D7E0EB] bg-white px-3 py-1.5 font-mono text-sm font-semibold text-[#0F172A] tabular-nums"
                   />
+                </div>
+              )}
+
+              {reviseInputError && (
+                <div
+                  role="alert"
+                  className="mt-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-medium text-[#B91C1C]"
+                >
+                  {reviseInputError}
                 </div>
               )}
             </div>
@@ -1050,7 +1336,6 @@ export function ApprovalGateCard({
               value={resolutionNote}
               onChange={(e) => setResolutionNote(e.target.value)}
               onKeyDown={(e) => {
-                // Never auto-approve or submit when pressing Enter inside note input!
                 if (e.key === "Enter") {
                   e.preventDefault();
                 }
@@ -1059,7 +1344,7 @@ export function ApprovalGateCard({
             />
           </div>
 
-          {/* 8. Distinct Action Buttons (icons + labels, min-h 44px) */}
+          {/* 8. Distinct Action Buttons */}
           <div className="space-y-2 pt-1">
             <button
               type="button"
@@ -1070,12 +1355,12 @@ export function ApprovalGateCard({
               {approval.payload.kind === "CREATE_AND_SEND_PO" ? (
                 <>
                   <Send className="h-4 w-4" aria-hidden="true" />
-                  <span>Setujui &amp; Kirim PO (Email)</span>
+                  <span>Setujui PO &amp; Proses Surel</span>
                 </>
               ) : approval.payload.kind === "SEND_LOW_STOCK_EMAIL" ? (
                 <>
                   <Mail className="h-4 w-4" aria-hidden="true" />
-                  <span>Setujui &amp; Kirim Email</span>
+                  <span>Setujui &amp; Proses Surel</span>
                 </>
               ) : (
                 <>
@@ -1117,8 +1402,8 @@ export function ApprovalGateCard({
           <div className="flex items-start gap-2 text-xs text-[#475569]">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#047857]" aria-hidden="true" />
             <span>
-              Belum ada uang keluar, stok berubah, atau email terkirim sebelum
-              Anda menekan tombol Setujui secara eksplisit.
+              Draf ini belum memotong saldo kas, mengubah stok, atau memproses
+              surel sampai Anda menekan tombol Setujui secara eksplisit.
             </span>
           </div>
         </div>
@@ -1135,7 +1420,7 @@ export function buildShortPoBadgeLabel(status?: string): {
   switch (status) {
     case "ACCEPTED":
       return {
-        label: "Diterima penyedia Resend",
+        label: "Diterima penyedia Resend (kotak uji server)",
         toneClass: "border-emerald-300 bg-emerald-50 text-[#047857]",
         icon: "ok",
       };
@@ -1147,13 +1432,13 @@ export function buildShortPoBadgeLabel(status?: string): {
       };
     case "UNKNOWN":
       return {
-        label: "Status email belum pasti (UNKNOWN)",
+        label: "Status surel belum pasti (UNKNOWN)",
         toneClass: "border-amber-300 bg-amber-50 text-[#92400E]",
         icon: "warn",
       };
     case "FAILED":
       return {
-        label: "PO disetujui, email gagal",
+        label: "PO disetujui, surel gagal",
         toneClass: "border-rose-300 bg-rose-50 text-[#B91C1C]",
         icon: "fail",
       };

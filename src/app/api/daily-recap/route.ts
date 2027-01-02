@@ -16,6 +16,7 @@ import {
 import {
   asBoundedString,
   asIdString,
+  asOptionalBoolean,
   asOptionalVersion,
   BusinessRuleError,
   jakartaDateSlug,
@@ -38,7 +39,12 @@ export async function POST(req: NextRequest) {
       required: true,
       maxLen: 400_000,
     });
-    const commit = Boolean(body.commit);
+    const commit = asOptionalBoolean(body.commit, "commit", false);
+    const confirmReserveBreach = asOptionalBoolean(
+      body.confirmReserveBreach,
+      "confirmReserveBreach",
+      false
+    );
     const label =
       asBoundedString(body.label, {
         field: "label",
@@ -57,7 +63,11 @@ export async function POST(req: NextRequest) {
       const summary = calculateDailyCsvRecap(
         csvContent,
         snapshot.db.products,
-        snapshot.db.store.cashBalanceRp
+        snapshot.db.store.cashBalanceRp,
+        {
+          minSafeCashReserveRp: snapshot.db.guardrails.minSafeCashReserveRp,
+          maxAutoDiscountPercent: snapshot.db.guardrails.maxAutoDiscountPercent,
+        }
       );
       const res = NextResponse.json({
         summary,
@@ -80,6 +90,7 @@ export async function POST(req: NextRequest) {
       alreadyBooked: boolean;
       recapRef: string;
       summary: ReturnType<typeof calculateDailyCsvRecap>;
+      reserveWarning?: string;
       newlyCriticalProducts: Product[];
       transitionedProducts: Array<{
         product: Product;
@@ -101,7 +112,11 @@ export async function POST(req: NextRequest) {
                   summary: calculateDailyCsvRecap(
                     csvContent,
                     draft.products,
-                    draft.store.cashBalanceRp
+                    draft.store.cashBalanceRp,
+                    {
+                      minSafeCashReserveRp: draft.guardrails.minSafeCashReserveRp,
+                      maxAutoDiscountPercent: draft.guardrails.maxAutoDiscountPercent,
+                    }
                   ),
                   newlyCriticalProducts: [] as Product[],
                   transitionedProducts: [] as Array<{
@@ -123,12 +138,29 @@ export async function POST(req: NextRequest) {
         const summary = calculateDailyCsvRecap(
           csvContent,
           draft.products,
-          draft.store.cashBalanceRp
+          draft.store.cashBalanceRp,
+          {
+            minSafeCashReserveRp: draft.guardrails.minSafeCashReserveRp,
+            maxAutoDiscountPercent: draft.guardrails.maxAutoDiscountPercent,
+          }
         );
         if (!summary.isValid) {
           throw new BusinessRuleError(
             `Rekap harian gagal dibukukan karena terdapat ${summary.errors.length} kesalahan validasi. Tidak ada perubahan parsial yang disimpan.`,
             { errors: summary.errors, summary }
+          );
+        }
+
+        if (summary.breachesReserve && !confirmReserveBreach) {
+          throw new BusinessRuleError(
+            `Pembukuan rekap ini menurunkan proyeksi saldo kas menjadi Rp${(summary.projectedCashAfterRp ?? 0).toLocaleString("id-ID")}, di bawah cadangan kas aman Rp${draft.guardrails.minSafeCashReserveRp.toLocaleString("id-ID")} (kurang Rp${summary.reserveDeficitRp.toLocaleString("id-ID")}). Beri konfirmasi eksplisit (confirmReserveBreach: true) sebelum membukukan.`,
+            {
+              requiresReserveBreachConfirmation: true,
+              projectedCashAfterRp: summary.projectedCashAfterRp,
+              minSafeCashReserveRp: draft.guardrails.minSafeCashReserveRp,
+              reserveDeficitRp: summary.reserveDeficitRp,
+              summary,
+            }
           );
         }
 
@@ -241,19 +273,28 @@ export async function POST(req: NextRequest) {
           };
         }
 
+        const reserveWarning =
+          draft.store.cashBalanceRp < draft.guardrails.minSafeCashReserveRp
+            ? `PERINGATAN: Saldo kas setelah rekap (Rp${draft.store.cashBalanceRp.toLocaleString("id-ID")}) berada di bawah cadangan aman Rp${draft.guardrails.minSafeCashReserveRp.toLocaleString("id-ID")} (defisit Rp${(draft.guardrails.minSafeCashReserveRp - draft.store.cashBalanceRp).toLocaleString("id-ID")}).`
+            : undefined;
+
         appendAuditLogToDraft(draft, {
           actor: "HUMAN_OWNER",
           actorLabel: draft.store.ownerName,
           eventType: "DAILY_CSV_RECAP_BOOKED",
           summary: `Membukukan rekap harian (${recapRef}): Omzet +Rp${summary.grossRevenueRp.toLocaleString("id-ID")}, Biaya -Rp${summary.totalExpensesRp.toLocaleString("id-ID")}`,
-          details: `Unit terjual: ${summary.totalUnitsSold} | HPP standar: Rp${summary.totalCogsRp.toLocaleString("id-ID")} | Laba kotor: Rp${summary.grossProfitRp.toLocaleString("id-ID")} (${summary.grossMarginPercent}%) | Saldo akhir: Rp${draft.store.cashBalanceRp.toLocaleString("id-ID")}`,
-          badge: transitionedProducts.length > 0 ? "GUARDED" : "SAFE",
+          details: `Unit terjual: ${summary.totalUnitsSold} | HPP standar: Rp${summary.totalCogsRp.toLocaleString("id-ID")} | Laba kotor: Rp${summary.grossProfitRp.toLocaleString("id-ID")} (${summary.grossMarginPercent}%) | Saldo akhir: Rp${draft.store.cashBalanceRp.toLocaleString("id-ID")}${reserveWarning ? ` | ${reserveWarning}` : ""}`,
+          badge:
+            transitionedProducts.length > 0 || reserveWarning
+              ? "GUARDED"
+              : "SAFE",
         });
 
         return {
           alreadyBooked: false,
           recapRef,
           summary,
+          reserveWarning,
           newlyCriticalProducts,
           transitionedProducts,
         };
@@ -265,6 +306,7 @@ export async function POST(req: NextRequest) {
       alreadyBooked: result.alreadyBooked,
       recapRef: result.recapRef,
       summary: result.summary,
+      reserveWarning: result.reserveWarning,
       newlyCriticalProducts: result.newlyCriticalProducts,
       transitionedProducts: result.transitionedProducts,
       db: sanitizeDatabaseForClient(snapshot.db),

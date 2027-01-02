@@ -23,8 +23,12 @@ import {
 import {
   computeCashPolicy,
   evaluateDiscountPolicy,
+  normalizeAgentInstruction,
+  NormalizedAgentRequest,
   parseDiscountPercent,
-  parseIndonesianRupiah,
+  READ_ONLY_INTENTS,
+  ResolvedAgentIntent,
+  resolvePlanApprovalContext,
   RestockSimulationResult,
 } from "./policy";
 import { calculateDailyCsvRecap } from "@/lib/daily-recap";
@@ -130,160 +134,7 @@ function extractCsvBlock(prompt: string): {
   return { csv: null, promptWithoutCsv: prompt.trim() };
 }
 
-function detectTargetProductIdsInPrompt(
-  prompt: string,
-  db: KasStokDatabase
-): string[] {
-  const lower = prompt.toLowerCase();
-  const matched: string[] = [];
-  for (const p of db.products) {
-    if (
-      lower.includes(p.sku.toLowerCase()) ||
-      lower.includes(p.id.toLowerCase())
-    ) {
-      matched.push(p.id);
-    }
-  }
-  return Array.from(new Set(matched));
-}
-
-type ResolvedIntent =
-  | "REPLAN_PO"
-  | "REPLAN_DISCOUNT"
-  | "REPLAN_ALERT"
-  | "CSV_RESTOCK"
-  | "REPORT"
-  | "CUSTOMERS"
-  | "RESTOCK"
-  | "LOW_STOCK_ALERT"
-  | "DISCOUNT"
-  | "TRANSACTIONS"
-  | "PO_STATUS"
-  | "READ_ONLY"
-  | "AMBIGUOUS";
-
-function classifyIntent(params: {
-  prompt: string;
-  explicitIntent?: AgentIntent;
-  hasCsv: boolean;
-  sourceReplanApproval?: PendingApproval;
-  isReplanFlag: boolean;
-}): ResolvedIntent {
-  if (params.sourceReplanApproval) {
-    if (params.sourceReplanApproval.payload.kind === "CREATE_AND_SEND_PO") {
-      return "REPLAN_PO";
-    }
-    if (
-      params.sourceReplanApproval.payload.kind === "APPLY_DEADSTOCK_DISCOUNT"
-    ) {
-      return "REPLAN_DISCOUNT";
-    }
-    return "REPLAN_ALERT";
-  }
-
-  if (params.explicitIntent) {
-    switch (params.explicitIntent) {
-      case "RESTOCK":
-        return params.hasCsv ? "CSV_RESTOCK" : "RESTOCK";
-      case "REPORT":
-        return "REPORT";
-      case "CUSTOMERS":
-        return "CUSTOMERS";
-      case "DISCOUNT":
-        return "DISCOUNT";
-      case "LOW_STOCK_ALERT":
-        return "LOW_STOCK_ALERT";
-      case "READ_ONLY":
-        return "READ_ONLY";
-    }
-  }
-
-  if (params.hasCsv) {
-    return "CSV_RESTOCK";
-  }
-
-  const lower = params.prompt.toLowerCase();
-
-  if (params.isReplanFlag) {
-    if (/\b(diskon|promo|dead[-\s]?stock)\b/i.test(lower)) {
-      return "REPLAN_DISCOUNT";
-    }
-    return "REPLAN_PO";
-  }
-
-  // 1. Report document requests (using word boundaries, NOT substring matching)
-  const hasDocKeyword =
-    /\b(dokumen|laporan|pdf|excel|xlsx|word|docx|unduh|ekspor|cetak)\b/i.test(
-      lower
-    );
-  const hasPoActionVerb =
-    /\b(buatkan|siapkan|ajukan|kirim|susun)\s+(draf\s+)?(po|purchase\s+order|pengadaan|restock)\b/i.test(
-      lower
-    );
-  if (hasDocKeyword && !hasPoActionVerb) {
-    return "REPORT";
-  }
-
-  // 2. Explicit procurement action phrases prioritized BEFORE generic customer "order"
-  const hasProcurementAction =
-    /\b(purchase\s+order|draf\s+po|pengadaan|restock|buatkan\s+po|siapkan\s+po|beli\s+stok|pesan\s+ke\s+pemasok|pesan\s+stok)\b/i.test(
-      lower
-    );
-  if (hasProcurementAction) {
-    return "RESTOCK";
-  }
-
-  // 3. Low-stock alert email intent
-  const hasAlertEmail =
-    /\b(peringatan\s+stok|email\s+peringatan|notif(?:ikasi)?\s+stok|alert\s+stok|kirim\s+email.*stok)\b/i.test(
-      lower
-    );
-  if (hasAlertEmail) {
-    return "LOW_STOCK_ALERT";
-  }
-
-  // 4. Dead-stock discount campaign
-  const hasDiscountIntent =
-    /\b(dead[-\s]?stock|mengendap|diskon|promo|cuci\s+gudang)\b/i.test(lower);
-  if (hasDiscountIntent) {
-    return "DISCOUNT";
-  }
-
-  // 5. Customer orders inquiry (after procurement phrases are ruled out)
-  const hasCustomerOrdersIntent =
-    /\b(berapa\s+orang|pembeli|pelanggan|customer|pesanan|\border\b)\b/i.test(
-      lower
-    );
-  if (hasCustomerOrdersIntent) {
-    return "CUSTOMERS";
-  }
-
-  // 6. Transaction / cashbook history read-only
-  if (/\b(mutasi|transaksi|buku\s+kas|riwayat\s+kas)\b/i.test(lower)) {
-    return "TRANSACTIONS";
-  }
-
-  // 7. PO / email status read-only
-  if (
-    /\b(status\s+po|riwayat\s+po|po\s+terakhir|email\s+terakhir|antrean|riwayat\s+email)\b/i.test(
-      lower
-    )
-  ) {
-    return "PO_STATUS";
-  }
-
-  // 8. Balance / stock summary read-only
-  if (
-    /\b(ringkasan|cek\s+kas|cek\s+saldo|saldo|cek\s+stok|stok\s+barang|status|audit|halo|hai)\b/i.test(
-      lower
-    )
-  ) {
-    return "READ_ONLY";
-  }
-
-  // 9. Ambiguous -> NEVER default to creating a PO!
-  return "AMBIGUOUS";
-}
+type ResolvedIntent = ResolvedAgentIntent;
 
 function detectRequestedReportTypes(prompt: string): BusinessReportType[] {
   const lower = prompt.toLowerCase();
@@ -324,12 +175,18 @@ interface LocalExecutionBundle {
 function executeDeterministicWorkflow(params: {
   draft: KasStokDatabase;
   intent: ResolvedIntent;
+  normalized: NormalizedAgentRequest;
   userPrompt: string;
   replanReason?: string;
   sourceReplanApproval?: PendingApproval;
   constraints?: AgentConstraintsInput;
   rawCsv: string | null;
   planId: string;
+  rootPlanId: string;
+  parentPlanId?: string;
+  groupPlanTargetBudgetRp?: number | null;
+  groupPlanPaidSpendRp?: number;
+  preserveGroupPlan?: boolean;
   runId: string;
   startingStepNumber: number;
   existingToolResults?: Set<string>;
@@ -366,7 +223,13 @@ function executeDeterministicWorkflow(params: {
     );
     const out = executeAgentTool(draft, name, args, {
       planId: params.planId,
+      rootPlanId: params.rootPlanId,
+      parentPlanId: params.parentPlanId,
       sourceRunId: params.runId,
+      enforcedProductIds:
+        params.normalized.requestedProductIds.length > 0
+          ? params.normalized.requestedProductIds
+          : undefined,
       rawCsvFromServer: params.rawCsv ?? undefined,
       ...ctx,
     });
@@ -415,43 +278,8 @@ function executeDeterministicWorkflow(params: {
     const sourcePayload =
       source?.payload.kind === "CREATE_AND_SEND_PO" ? source.payload : null;
 
-    // Determine explicit budget strictly from constraints or explicit revision note/prompt
-    // NEVER parse numbers from the old draft title!
-    let targetBudgetRp: number | null = null;
-    if (
-      params.constraints?.maxBudgetRp !== undefined &&
-      Number.isFinite(params.constraints.maxBudgetRp)
-    ) {
-      targetBudgetRp = Math.max(0, Math.round(params.constraints.maxBudgetRp));
-    } else {
-      const fromReason = parseIndonesianRupiah(params.replanReason || "");
-      if (fromReason.status === "FOUND") {
-        targetBudgetRp = fromReason.amountRp;
-      } else if (fromReason.status === "AMBIGUOUS") {
-        return {
-          steps,
-          newApprovals,
-          generatedReports,
-          status: "PARTIAL",
-          recoveryHint: "Masukkan satu nominal anggaran pasti dalam Rupiah.",
-          finalReply: `Instruksi revisi belum jelas: ${fromReason.reason} Draf awal (${source?.id ?? "-"}) tetap dipertahankan untuk ditinjau.`,
-        };
-      } else {
-        const fromPrompt = parseIndonesianRupiah(params.userPrompt);
-        if (fromPrompt.status === "FOUND") {
-          targetBudgetRp = fromPrompt.amountRp;
-        } else if (fromPrompt.status === "AMBIGUOUS") {
-          return {
-            steps,
-            newApprovals,
-            generatedReports,
-            status: "PARTIAL",
-            recoveryHint: "Masukkan satu nominal anggaran pasti dalam Rupiah.",
-            finalReply: `Instruksi revisi memiliki lebih dari satu angka anggaran: ${fromPrompt.reason} Draf awal (${source?.id ?? "-"}) tetap dipertahankan.`,
-          };
-        }
-      }
-    }
+    // Normalized server-side ceiling (already checked for conflicts/negatives/decimals)
+    const targetBudgetRp = params.normalized.requestedBudgetRp;
 
     if (targetBudgetRp === null) {
       return {
@@ -460,19 +288,36 @@ function executeDeterministicWorkflow(params: {
         generatedReports,
         status: "PARTIAL",
         recoveryHint:
-          "Isi kolom Anggaran Revisi (Rp) atau sebutkan angka eksplisit (contoh: Rp350.000, 350rb, atau 0,35 juta).",
-        finalReply: `Revisi memerlukan plafon anggaran angka eksplisit (contoh: **Rp350.000**, **350rb**, atau **0,35 juta**). Draf awal ${source ? `(${source.id})` : ""} tidak dihapus dan tetap dapat Anda tinjau atau revisi ulang.`,
+          "Isi kolom Anggaran Revisi (Rp) atau sebutkan angka eksplisit (contoh: Rp350.000, 350rb, atau Rp0,35 juta).",
+        finalReply: `Revisi memerlukan plafon anggaran angka eksplisit (contoh: **Rp350.000**, **350rb**, atau **Rp0,35 juta**). Draf awal ${source ? `(${source.id})` : ""} tidak dihapus dan tetap dapat Anda tinjau atau revisi ulang.`,
       };
     }
 
     const targetProductIds =
-      params.constraints?.productIds && params.constraints.productIds.length > 0
-        ? params.constraints.productIds
+      params.normalized.requestedProductIds.length > 0
+        ? params.normalized.requestedProductIds
         : sourcePayload
           ? sourcePayload.items.map((i) => i.productId)
-          : detectTargetProductIdsInPrompt(params.userPrompt, draft);
+          : [];
 
-    runTool("get_cashflow_summary", {}, { explicitCeilingRp: targetBudgetRp });
+    // When revising a single draft inside a multi-supplier plan, preserve the group ceiling & paid spend!
+    const planCeilingToEnforce = params.preserveGroupPlan
+      ? params.groupPlanTargetBudgetRp ?? targetBudgetRp
+      : targetBudgetRp;
+    const planPaidSpendRp = params.preserveGroupPlan
+      ? params.groupPlanPaidSpendRp ?? 0
+      : 0;
+    const draftCeilingRp = params.preserveGroupPlan ? targetBudgetRp : null;
+
+    runTool(
+      "get_cashflow_summary",
+      {},
+      {
+        explicitCeilingRp: planCeilingToEnforce,
+        planPaidSpendRp,
+        draftCeilingRp,
+      }
+    );
     if (targetProductIds.length > 0) {
       runTool("compare_supplier_offers", { product_ids: targetProductIds });
     }
@@ -484,7 +329,12 @@ function executeDeterministicWorkflow(params: {
           ? { product_ids: targetProductIds }
           : {}),
       },
-      { explicitCeilingRp: targetBudgetRp }
+      {
+        explicitCeilingRp: planCeilingToEnforce,
+        planPaidSpendRp,
+        draftCeilingRp,
+        enforcedProductIds: targetProductIds,
+      }
     );
 
     const sim = simOut.simulationResult!;
@@ -560,8 +410,11 @@ function executeDeterministicWorkflow(params: {
             notes: `PO Revisi sesuai plafon Rp${targetBudgetRp.toLocaleString("id-ID")} - mohon proses segera.`,
           },
           {
-            explicitCeilingRp: targetBudgetRp,
+            explicitCeilingRp: planCeilingToEnforce,
+            planPaidSpendRp,
+            draftCeilingRp,
             planAlreadyCommittedRp: committedInPlan,
+            enforcedProductIds: targetProductIds,
             lastSimulation: sim,
             supersedeApprovalId:
               committedInPlan === 0 ? source?.id : undefined,
@@ -863,8 +716,30 @@ function executeDeterministicWorkflow(params: {
           `- [${t.type === "IN" ? "MASUK" : "KELUAR"}] **${t.category}** (${t.type === "IN" ? "+" : "-"}Rp${t.amountRp.toLocaleString("id-ID")}) - ${t.description}`
       ),
     ].join("\n");
+  } else if (params.intent === "POLICY_INFO") {
+    if (!executedReads.has("get_cashflow_summary")) {
+      runTool("get_cashflow_summary", {});
+    }
+    const policy = computeCashPolicy(draft.store, draft.guardrails);
+    const activePromoCount = draft.products.filter(
+      (p) => p.activeDiscountPercent > 0
+    ).length;
+
+    finalReply = [
+      `Berikut batas kebijakan kendali (**Policy Guardrails**) yang aktif pada sesi ini (pembacaan saja, tidak mengubah draf atau data):`,
+      `- **Plafon Keras Diskon Promo Mode Demo:** maksimal **${policy.maxAutoDiscountPercent}%** (harga jual setelah diskon wajib tetap di atas HPP modal; saat ini ${activePromoCount} SKU berpromo aktif).`,
+      `- **Cadangan Kas Aman Minimum:** **Rp${policy.minSafeCashReserveRp.toLocaleString("id-ID")}** (Saldo aktif: Rp${policy.cashBalanceRp.toLocaleString("id-ID")}, ruang belanja aman: **Rp${policy.spendableRoomRp.toLocaleString("id-ID")}**).`,
+      `- **Ambang Eskalasi Risiko Belanja:** **Rp${policy.maxAutoSpendRp.toLocaleString("id-ID")}** (nilai PO di atas ambang ini mewajibkan konfirmasi ekstra pemilik yang terikat pada nilai, versi, dan draf).`,
+      `- **Otorisasi Surel Eksternal (HITL):** Wajib aktif permanen pada mode demo.`,
+    ].join("\n");
   } else if (params.intent === "PO_STATUS") {
     const poOut = runTool("get_purchase_orders_and_emails", {});
+    const pendingList =
+      (poOut.result.pendingApprovals as Array<{
+        id: string;
+        title: string;
+        totalSpendRp: number;
+      }>) ?? [];
     const pos =
       (poOut.result.recentPurchaseOrders as Array<{
         poNumber: string;
@@ -881,16 +756,22 @@ function executeDeterministicWorkflow(params: {
       }>) ?? [];
 
     finalReply = [
-      `Status **Purchase Order, Log Surel Resend, dan Antrean HITL** saat ini:`,
-      `- Antrean Persetujuan HITL menunggu: **${Number(poOut.result.pendingApprovalsCount || 0)} draf**`,
-      `- Total Purchase Order tercatat: **${pos.length} PO**`,
+      `Status **Purchase Order, Antrean HITL, dan Log Surel** saat ini (pembacaan saja, tidak membuat atau mengubah draf):`,
+      `- **Antrean Persetujuan HITL Menunggu:** **${pendingList.length} draf**`,
+      ...pendingList
+        .slice(0, 4)
+        .map(
+          (a) =>
+            `  - \`${a.id}\`: **${a.title}** (Rp${a.totalSpendRp.toLocaleString("id-ID")})`
+        ),
+      `- **Purchase Order Terakhir (${pos.length} total PO):**`,
       ...pos
         .slice(0, 4)
         .map(
           (p) =>
-            `- **${p.poNumber}** ke ${p.supplierName} (Rp${p.totalAmountRp.toLocaleString("id-ID")}) - Status PO: ${p.status} | Surel: ${p.dispatchStatus ?? "SIMULATED"}`
+            `  - **${p.poNumber}** ke ${p.supplierName} (Rp${p.totalAmountRp.toLocaleString("id-ID")}) - Status PO: ${p.status} | Surel: ${p.dispatchStatus ?? "SIMULATED"}`
         ),
-      `- Catatan surel keluar: **${emails.length} entri**`,
+      `- **Catatan surel keluar:** **${emails.length} entri**`,
     ].join("\n");
   } else if (params.intent === "READ_ONLY" || params.intent === "AMBIGUOUS") {
     if (!executedReads.has("get_inventory_status")) {
@@ -969,13 +850,7 @@ function executeDeterministicWorkflow(params: {
       runTool("get_cashflow_summary", {});
     }
 
-    const explicitBudget =
-      params.constraints?.maxBudgetRp !== undefined
-        ? Math.max(0, Math.round(params.constraints.maxBudgetRp))
-        : (() => {
-            const parsed = parseIndonesianRupiah(params.userPrompt);
-            return parsed.status === "FOUND" ? parsed.amountRp : null;
-          })();
+    const explicitBudget = params.normalized.requestedBudgetRp;
 
     const policy = computeCashPolicy(
       draft.store,
@@ -983,10 +858,7 @@ function executeDeterministicWorkflow(params: {
       explicitBudget
     );
 
-    const promptProductIds =
-      params.constraints?.productIds && params.constraints.productIds.length > 0
-        ? params.constraints.productIds
-        : detectTargetProductIdsInPrompt(params.userPrompt, draft);
+    const promptProductIds = params.normalized.requestedProductIds;
 
     const compareIds =
       promptProductIds.length > 0
@@ -1144,15 +1016,61 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
     }
   }
 
-  const resolvedIntent = classifyIntent({
+  // Normalize instruction, intent, SKU scope, and owner ceiling ONCE before branching
+  const normalized = normalizeAgentInstruction({
     prompt: sanitizedDisplayPrompt,
+    db: initialSnapshot.db,
     explicitIntent: params.intent,
     hasCsv: Boolean(rawCsv),
+    isAdaptiveReplan: Boolean(params.isAdaptiveReplan),
     sourceReplanApproval,
-    isReplanFlag: Boolean(params.isAdaptiveReplan),
+    replanReason: params.replanReason,
+    constraints: params.constraints,
   });
+  const resolvedIntent = normalized.resolvedIntent;
 
-  const planId = makeUniqueId("PLN");
+  // Determine plan lineage & whether revising a single draft inside a multi-supplier plan
+  let planId = makeUniqueId("PLN");
+  let rootPlanId = planId;
+  let parentPlanId: string | undefined;
+  let preserveGroupPlan = false;
+  let groupPlanTargetBudgetRp: number | null = null;
+  let groupPlanPaidSpendRp = 0;
+
+  if (
+    resolvedIntent === "REPLAN_PO" &&
+    sourceReplanApproval?.planId
+  ) {
+    const srcPlanId = sourceReplanApproval.planId;
+    const srcPlanCtx = resolvePlanApprovalContext(
+      initialSnapshot.db,
+      sourceReplanApproval
+    );
+    const hasSiblingInSamePlan =
+      initialSnapshot.db.pendingApprovals.some(
+        (a) =>
+          a.id !== sourceReplanApproval.id &&
+          a.planId === srcPlanId &&
+          (a.status === "PENDING" ||
+            a.status === "APPROVED" ||
+            a.status === "EDITED_AND_APPROVED")
+      ) ||
+      srcPlanCtx.planPaidSpendRp > 0;
+
+    if (hasSiblingInSamePlan) {
+      // Preserve cross-supplier group plan boundary and cumulative paid spend!
+      preserveGroupPlan = true;
+      planId = srcPlanId;
+      rootPlanId = srcPlanCtx.rootPlanId ?? srcPlanId;
+      groupPlanTargetBudgetRp = srcPlanCtx.planTargetBudgetRp;
+      groupPlanPaidSpendRp = srcPlanCtx.planPaidSpendRp;
+    } else {
+      // Solo draft revision: keep lineage to root/parent plan, new explicit ceiling binds
+      rootPlanId = srcPlanCtx.rootPlanId ?? srcPlanId;
+      parentPlanId = srcPlanId;
+    }
+  }
+
   const runId = makeUniqueId("RUN");
 
   // Private working copy of session DB for this run (NO mutation of shared memory)
@@ -1162,6 +1080,73 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
         (a) => a.id === sourceReplanApproval.id
       )
     : undefined;
+
+  // If normalization requires owner clarification (unknown SKU, conflicting/invalid budget),
+  // return cleanly WITHOUT creating/modifying/cancelling any draft or touching existing queue!
+  if (normalized.clarificationError) {
+    const clarSteps: AgentExecutionStep[] = [
+      makeStep(1, {
+        type: "PLANNING",
+        origin: "SYSTEM",
+        title: "Normalisasi & Validasi Instruksi Server",
+        detail:
+          "Memeriksa SKU, nominal plafon anggaran, dan lingkup permintaan sebelum menjalankan eksekusi.",
+      }),
+      makeStep(2, {
+        type: "FINAL_ANSWER",
+        origin: "SYSTEM",
+        title: "Klarifikasi Diperlukan (Tanpa Perubahan Antrean)",
+        detail: normalized.clarificationError.recoveryHint,
+      }),
+    ];
+
+    const clarRun: AgentRunRecord = {
+      id: runId,
+      createdAt: new Date().toISOString(),
+      userPrompt: sanitizedDisplayPrompt,
+      engineMode: "LOCAL_FALLBACK_ENGINE",
+      actualExecutionMode: "LOCAL_DETERMINISTIC",
+      status: "PARTIAL",
+      modelName: "server-policy-validator",
+      planId,
+      replanOfApprovalId: params.replanOfApprovalId,
+      recoveryHint: normalized.clarificationError.recoveryHint,
+      durationMs: Math.max(1, Date.now() - startMs),
+      steps: clarSteps,
+      finalReply: `${normalized.clarificationError.message}\n\n**Saran tindakan:** ${normalized.clarificationError.recoveryHint}`,
+      triggeredApprovalIds: [],
+      generatedReportIds: [],
+    };
+
+    const persistedClar = await commitSessionMutation({
+      sessionId: params.sessionId,
+      expectedGeneration: initialGeneration,
+      retryOnConflict: 2,
+      mutate(liveDraft) {
+        liveDraft.agentRuns.unshift(clarRun);
+        if (liveDraft.agentRuns.length > 20) {
+          liveDraft.agentRuns = liveDraft.agentRuns.slice(0, 20);
+        }
+        appendAuditLogToDraft(liveDraft, {
+          actor: "SYSTEM_GUARDRAIL",
+          actorLabel: "Policy Validator",
+          eventType: "INSTRUCTION_CLARIFICATION_REQUIRED",
+          summary: `Meminta klarifikasi instruksi tanpa membuat draf`,
+          details: normalized.clarificationError!.message,
+          badge: "GUARDED",
+        });
+        return true;
+      },
+    });
+
+    return {
+      run: clarRun,
+      planId,
+      newApprovals: [],
+      generatedReports: [],
+      snapshot: persistedClar.snapshot,
+    };
+  }
 
   const apiKey = (
     process.env.GEMINI_API_KEY ||
@@ -1225,11 +1210,17 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
       llmInputPrompt: llmPromptText,
       previousInteractionId: serverPrevInteractionId,
       resolvedIntent,
+      normalized,
       rawCsv,
       constraints: params.constraints,
       replanReason: params.replanReason,
       sourceReplanApproval: workingSourceApproval,
       planId,
+      rootPlanId,
+      parentPlanId,
+      groupPlanTargetBudgetRp,
+      groupPlanPaidSpendRp,
+      preserveGroupPlan,
       runId,
       deadlineMs: overallDeadlineMs,
     });
@@ -1255,12 +1246,18 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
     const localBundle = executeDeterministicWorkflow({
       draft: workingDraft,
       intent: resolvedIntent,
+      normalized,
       userPrompt: sanitizedDisplayPrompt,
       replanReason: params.replanReason,
       sourceReplanApproval: workingSourceApproval,
       constraints: params.constraints,
       rawCsv,
       planId,
+      rootPlanId,
+      parentPlanId,
+      groupPlanTargetBudgetRp,
+      groupPlanPaidSpendRp,
+      preserveGroupPlan,
       runId,
       startingStepNumber: 2,
       origin: "LOCAL",
@@ -1349,9 +1346,11 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
         }
       } else {
         // Supersede older duplicate pending drafts of same supplier/kind without erasing trace
+        // (NEVER supersede sibling drafts belonging to the SAME planId!)
         for (const created of newApprovals) {
           for (const existing of liveDraft.pendingApprovals) {
             if (existing.status !== "PENDING") continue;
+            if (created.planId && existing.planId === created.planId) continue;
             const samePo =
               created.payload.kind === "CREATE_AND_SEND_PO" &&
               existing.payload.kind === "CREATE_AND_SEND_PO" &&
@@ -1369,6 +1368,28 @@ export async function runKasStokAgent(params: RunAgentParams): Promise<{
               existing.supersededByApprovalId = created.id;
               existing.resolutionNote = `Digantikan draf baru ${created.id}.`;
             }
+          }
+        }
+      }
+
+      // Merge procurement plan records cleanly while preserving live committedSpendRp/approvedPoIds
+      if (workingDraft.procurementPlans) {
+        if (!liveDraft.procurementPlans) {
+          liveDraft.procurementPlans = {};
+        }
+        for (const [pid, wPlan] of Object.entries(workingDraft.procurementPlans)) {
+          const existingPlan = liveDraft.procurementPlans[pid];
+          if (!existingPlan) {
+            liveDraft.procurementPlans[pid] = structuredClone(wPlan);
+          } else {
+            existingPlan.updatedAt = wPlan.updatedAt;
+            existingPlan.approvalIds = Array.from(
+              new Set([...existingPlan.approvalIds, ...wPlan.approvalIds])
+            );
+            existingPlan.revisionCount = Math.max(
+              existingPlan.revisionCount,
+              wPlan.revisionCount
+            );
           }
         }
       }
@@ -1417,11 +1438,17 @@ async function runLiveGeminiWithGuardrails(params: {
   llmInputPrompt: string;
   previousInteractionId?: string;
   resolvedIntent: ResolvedIntent;
+  normalized: NormalizedAgentRequest;
   rawCsv: string | null;
   constraints?: AgentConstraintsInput;
   replanReason?: string;
   sourceReplanApproval?: PendingApproval;
   planId: string;
+  rootPlanId: string;
+  parentPlanId?: string;
+  groupPlanTargetBudgetRp?: number | null;
+  groupPlanPaidSpendRp?: number;
+  preserveGroupPlan?: boolean;
   runId: string;
   deadlineMs: number;
 }): Promise<{
@@ -1606,24 +1633,17 @@ async function runLiveGeminiWithGuardrails(params: {
         // Server-side scope & prerequisite enforcement for critical tools
         let gatekeeperReject: string | null = null;
         if (category === "CRITICAL_WRITE") {
-          if (
-            params.resolvedIntent === "READ_ONLY" ||
-            params.resolvedIntent === "AMBIGUOUS" ||
-            params.resolvedIntent === "CUSTOMERS" ||
-            params.resolvedIntent === "REPORT" ||
-            params.resolvedIntent === "TRANSACTIONS" ||
-            params.resolvedIntent === "PO_STATUS"
-          ) {
+          if (READ_ONLY_INTENTS.has(params.resolvedIntent)) {
             gatekeeperReject =
-              "Permintaan pengguna bersifat baca/laporan saja sehingga tool aksi kritis tidak diizinkan.";
+              "Permintaan pengguna bersifat baca/status/kebijakan atau mengandung negasi sehingga tool aksi kritis tidak diizinkan.";
           } else if (
             fc.name === "create_and_send_po" &&
             (!executedTools.has("get_cashflow_summary") ||
-              (!executedTools.has("simulate_restock_plan") &&
-                !executedTools.has("compare_supplier_offers")))
+              !executedTools.has("simulate_restock_plan") ||
+              !lastSimulation?.feasible)
           ) {
             gatekeeperReject =
-              "Prasyarat belum terpenuhi: panggil get_cashflow_summary dan simulate_restock_plan sebelum mengajukan draf PO.";
+              "Prasyarat belum terpenuhi: panggil get_cashflow_summary dan simulate_restock_plan yang layak sebelum mengajukan draf PO. Perbandingan pemasok saja belum membuktikan kelayakan.";
           } else if (
             fc.name === "apply_deadstock_discount" &&
             (!executedTools.has("get_inventory_status") ||
@@ -1683,9 +1703,16 @@ async function runLiveGeminiWithGuardrails(params: {
 
         const outcome = executeAgentTool(params.draft, fc.name, safeArgs, {
           planId: params.planId,
+          rootPlanId: params.rootPlanId,
+          parentPlanId: params.parentPlanId,
           sourceRunId: params.runId,
-          explicitCeilingRp: params.constraints?.maxBudgetRp ?? null,
+          explicitCeilingRp: params.normalized.requestedBudgetRp,
+          planPaidSpendRp: params.groupPlanPaidSpendRp ?? 0,
           planAlreadyCommittedRp: planCommittedRp,
+          enforcedProductIds:
+            params.normalized.requestedProductIds.length > 0
+              ? params.normalized.requestedProductIds
+              : undefined,
           lastSimulation,
           rawCsvFromServer: params.rawCsv ?? undefined,
         });
@@ -1808,12 +1835,18 @@ async function runLiveGeminiWithGuardrails(params: {
     const localBundle = executeDeterministicWorkflow({
       draft: params.draft,
       intent: params.resolvedIntent,
+      normalized: params.normalized,
       userPrompt: params.displayPrompt,
       replanReason: params.replanReason,
       sourceReplanApproval: params.sourceReplanApproval,
       constraints: params.constraints,
       rawCsv: params.rawCsv,
       planId: params.planId,
+      rootPlanId: params.rootPlanId,
+      parentPlanId: params.parentPlanId,
+      groupPlanTargetBudgetRp: params.groupPlanTargetBudgetRp,
+      groupPlanPaidSpendRp: params.groupPlanPaidSpendRp,
+      preserveGroupPlan: params.preserveGroupPlan,
       runId: params.runId,
       startingStepNumber: stepCounter,
       existingToolResults: executedTools,

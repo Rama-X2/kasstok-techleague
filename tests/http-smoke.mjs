@@ -389,12 +389,14 @@ async function run() {
     });
     assert.equal(bigFile.status, 413);
 
-    // Preview unified sample (commit: false) -> does NOT change DB
+    // Preview unified sample (commit: false) with idempotencyKey -> does NOT change DB or consume idempotencyKey!
+    const idemKey = "smoke-recap-key-001";
     const preview = await reqJson(jarA, "/api/daily-recap", {
       method: "POST",
       body: JSON.stringify({
         csvContent: parsed.json.csvText,
         commit: false,
+        idempotencyKey: idemKey,
       }),
     });
     assert.equal(preview.status, 200);
@@ -405,9 +407,10 @@ async function run() {
     assert.equal(preview.json.summary.grossProfitRp, 616_000);
     assert.equal(preview.json.summary.grossMarginPercent, 47.5);
     assert.equal(preview.json.summary.netCashflowRp, 1_173_000);
+    assert.equal(preview.json.summary.projectedCashAfterRp, 9_623_000);
+    assert.equal(preview.json.summary.breachesReserve, false);
 
-    // Commit once with idempotencyKey -> cashBalanceRp becomes 9_623_000
-    const idemKey = "smoke-recap-key-001";
+    // Commit once with the SAME idempotencyKey -> cashBalanceRp becomes 9_623_000
     const commit1 = await reqJson(jarA, "/api/daily-recap", {
       method: "POST",
       body: JSON.stringify({
@@ -770,6 +773,316 @@ async function run() {
     const checkB = await reqJson(jarB, "/api/state");
     assert.equal(checkB.status, 200);
     assert.equal(checkB.json.db.store.cashBalanceRp, 9_005_000);
+  });
+
+  // 10. P0.2 Strict boolean flags (400 without mutation), CSV upload, & daily-recap reserve breach
+  await check("10. P0.2 strict boolean flags (400), CSV upload, and daily-recap reserve breach confirmation", async () => {
+    const rst = await reqJson(jarA, "/api/reset", { method: "POST" });
+    assert.equal(rst.status, 200);
+    const baseVer = rst.json.version;
+
+    // Strict boolean rejections -> MUST be 400 and NEVER mutate state
+    const badRecap1 = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({ csvContent: "FAS-Pash-Htm,1", commit: "false" }),
+    });
+    assert.equal(badRecap1.status, 400);
+
+    const badRecap2 = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({ csvContent: "FAS-Pash-Htm,1", commit: true, confirmReserveBreach: "false" }),
+    });
+    assert.equal(badRecap2.status, 400);
+
+    const badRecap3 = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({ csvContent: "FAS-Pash-Htm,1", commit: 1 }),
+    });
+    assert.equal(badRecap3.status, 400);
+
+    const badCash = await reqJson(jarA, "/api/cashflow", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "OUT",
+        amountRp: 4_000_000,
+        description: "Flag string ilegal",
+        confirmReserveBreach: "false",
+      }),
+    });
+    assert.equal(badCash.status, 400);
+
+    const badAgent1 = await reqJson(jarA, "/api/agent", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Cek stok", startNewThread: "false" }),
+    });
+    assert.equal(badAgent1.status, 400);
+
+    const badAgent2 = await reqJson(jarA, "/api/agent", {
+      method: "POST",
+      body: JSON.stringify({ prompt: "Cek stok", isAdaptiveReplan: {} }),
+    });
+    assert.equal(badAgent2.status, 400);
+
+    const verifyUnchanged = await reqJson(jarA, "/api/state");
+    assert.equal(verifyUnchanged.json.version, baseVer);
+    assert.equal(verifyUnchanged.json.db.store.cashBalanceRp, 8_450_000);
+
+    // Upload CSV to /api/parse-spreadsheet
+    const csvForm = new FormData();
+    const breachCsv = "SKU,QTY,KETERANGAN\nFAS-Pash-Htm,1,Shopee\nEXPENSE,4000000,Biaya darurat sewa";
+    csvForm.append("file", new Blob([breachCsv], { type: "text/csv" }), "rekap-darurat.csv");
+    const parsedCsv = await reqJson(jarA, "/api/parse-spreadsheet", {
+      method: "POST",
+      body: csvForm,
+    });
+    assert.equal(parsedCsv.status, 200);
+    assert.ok(parsedCsv.json.csvText.includes("FAS-Pash-Htm"));
+
+    // Preview with idempotencyKey -> projectedCashAfterRp = 8,450,000 + 45,000 - 4,000,000 = 4,495,000
+    const reserveKey = "smoke-reserve-breach-key-01";
+    const prevBreach = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({
+        csvContent: parsedCsv.json.csvText,
+        commit: false,
+        idempotencyKey: reserveKey,
+      }),
+    });
+    assert.equal(prevBreach.status, 200);
+    assert.equal(prevBreach.json.summary.projectedCashAfterRp, 4_495_000);
+    assert.equal(prevBreach.json.summary.breachesReserve, true);
+    assert.equal(prevBreach.json.summary.reserveDeficitRp, 505_000);
+
+    // Commit WITHOUT confirmReserveBreach -> 422, zero partial mutation!
+    const blockedCommit = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({
+        csvContent: parsedCsv.json.csvText,
+        commit: true,
+        idempotencyKey: reserveKey,
+      }),
+    });
+    assert.equal(blockedCommit.status, 422);
+    const afterBlocked = await reqJson(jarA, "/api/state");
+    assert.equal(afterBlocked.json.db.store.cashBalanceRp, 8_450_000);
+    assert.equal(afterBlocked.json.db.products.find((p) => p.id === "PRD-002").currentStock, 6);
+
+    // Commit WITH confirmReserveBreach: true using SAME idempotencyKey -> 200
+    const okCommit = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({
+        csvContent: parsedCsv.json.csvText,
+        commit: true,
+        confirmReserveBreach: true,
+        idempotencyKey: reserveKey,
+      }),
+    });
+    assert.equal(okCommit.status, 200);
+    assert.equal(okCommit.json.committed, true);
+    assert.equal(okCommit.json.db.store.cashBalanceRp, 4_495_000);
+    assert.equal(okCommit.json.db.products.find((p) => p.id === "PRD-002").currentStock, 5);
+    assert.ok(okCommit.json.reserveWarning);
+
+    // Replay same idempotencyKey -> idempotent, no second debit
+    const replayCommit = await reqJson(jarA, "/api/daily-recap", {
+      method: "POST",
+      body: JSON.stringify({
+        csvContent: parsedCsv.json.csvText,
+        commit: true,
+        confirmReserveBreach: true,
+        idempotencyKey: reserveKey,
+      }),
+    });
+    assert.equal(replayCommit.status, 200);
+    assert.equal(replayCommit.json.alreadyBooked, true);
+    assert.equal(replayCommit.json.db.store.cashBalanceRp, 4_495_000);
+  });
+
+  // 11. P0.2 Active promo validation on product/guardrail edit + Read-only/negation queries preserving active draft
+  await check("11. P0.2 active promo edit/guardrail blocks (FAS-Cardi-Rajut) & read-only queries preserve draft", async () => {
+    const rst = await reqJson(jarA, "/api/reset", { method: "POST" });
+    assert.equal(rst.status, 200);
+
+    // Activate 15% promo on FAS-Cardi-Rajut (PRD-011, HPP 58000, selling 119000)
+    const discDraft = await reqJson(jarA, "/api/agent", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: "Siapkan promo diskon 15% untuk FAS-Cardi-Rajut",
+        intent: "DISCOUNT",
+        constraints: { maxDiscountPercent: 15, productIds: ["PRD-011"] },
+      }),
+    });
+    assert.equal(discDraft.status, 200);
+    assert.equal(discDraft.json.newApprovals.length, 1);
+    const approvePromo = await reqJson(jarA, "/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({
+        approvalId: discDraft.json.newApprovals[0].id,
+        decision: "APPROVE",
+        requestId: "smoke-promo-cardi-15",
+        editedDiscountItems: [{ productId: "PRD-011", discountPercent: 15 }],
+      }),
+    });
+    assert.equal(approvePromo.status, 200);
+    assert.equal(
+      approvePromo.json.db.products.find((p) => p.id === "PRD-011").activeDiscountPercent,
+      15
+    );
+
+    // Edit sellingPriceRp to 59000 -> promo price 50150 <= HPP 58000 -> 422, promo stays active!
+    const badPrice = await reqJson(jarA, "/api/products", {
+      method: "PUT",
+      body: JSON.stringify({ productId: "PRD-011", sellingPriceRp: 59_000 }),
+    });
+    assert.equal(badPrice.status, 422);
+
+    // Lowering guardrail discount cap below active 15% -> 422!
+    const badCap = await reqJson(jarA, "/api/guardrails", {
+      method: "PATCH",
+      body: JSON.stringify({ maxAutoDiscountPercent: 10 }),
+    });
+    assert.equal(badCap.status, 422);
+
+    // Explicit path: end active promo first, then update selling price -> 200
+    const endPromo = await reqJson(jarA, "/api/products", {
+      method: "PUT",
+      body: JSON.stringify({ productId: "PRD-011", endActivePromo: true }),
+    });
+    assert.equal(endPromo.status, 200);
+    assert.equal(
+      endPromo.json.db.products.find((p) => p.id === "PRD-011").activeDiscountPercent,
+      0
+    );
+
+    const okPrice = await reqJson(jarA, "/api/products", {
+      method: "PUT",
+      body: JSON.stringify({ productId: "PRD-011", sellingPriceRp: 59_000 }),
+    });
+    assert.equal(okPrice.status, 200);
+    assert.equal(okPrice.json.product.sellingPriceRp, 59_000);
+
+    // Reset and create Bandung draft WITHOUT constraints (tests server-side prompt normalization)
+    await reqJson(jarA, "/api/reset", { method: "POST" });
+    const naturalPo = await reqJson(jarA, "/api/agent", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: "Siapkan draf PO untuk FAS-Pash-Htm dengan plafon Rp500.000",
+      }),
+    });
+    assert.equal(naturalPo.status, 200);
+    assert.equal(naturalPo.json.newApprovals.length, 1);
+    const activeDraft = naturalPo.json.newApprovals[0];
+    assert.equal(activeDraft.payload.supplierId, "SUP-BDG-01");
+    assert.equal(activeDraft.payload.targetBudgetRp, 500_000);
+    assert.equal(activeDraft.payload.items[0].quantity, 25);
+
+    // Read-only, status, policy-limit, and negation prompts MUST NOT create/replace/cancel activeDraft
+    for (const q of [
+      "Bagaimana status purchase order terakhir?",
+      "Jangan buat PO. Cek status pengadaan saja.",
+      "Berapa batas diskon saya?",
+    ]) {
+      const r = await reqJson(jarA, "/api/agent", {
+        method: "POST",
+        body: JSON.stringify({ prompt: q }),
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.newApprovals.length, 0, `Query "${q}" must not create drafts`);
+      const sameDraft = r.json.db.pendingApprovals.find((a) => a.id === activeDraft.id);
+      assert.equal(sameDraft.status, "PENDING", `Query "${q}" must keep active draft PENDING`);
+    }
+  });
+
+  // 12. P0.1 Multi-supplier 3M plan ceiling, bound extra risk confirmation, & 409 conflict sync
+  await check("12. P0.1 multi-supplier 3M plan, bound extra risk confirmation, and 409 version conflict sync", async () => {
+    const rst = await reqJson(jarA, "/api/reset", { method: "POST" });
+    assert.equal(rst.status, 200);
+
+    const planRes = await reqJson(jarA, "/api/agent", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt: "Siapkan draf PO untuk stok menipis dengan plafon Rp3.000.000",
+      }),
+    });
+    assert.equal(planRes.status, 200);
+    assert.equal(planRes.json.newApprovals.length, 2);
+    const sorted = [...planRes.json.newApprovals].sort(
+      (a, b) => b.financialImpact.totalSpendRp - a.financialImpact.totalSpendRp
+    );
+    const bigDraft = sorted[0];
+    const smallDraft = sorted[1];
+    assert.equal(bigDraft.financialImpact.totalSpendRp, 2_436_000);
+    assert.equal(smallDraft.financialImpact.totalSpendRp, 520_000);
+
+    // Approving > maxAutoSpendRp (1M) WITHOUT riskEscalationConfirm -> 422
+    const noRiskConfirm = await reqJson(jarA, "/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({
+        approvalId: bigDraft.id,
+        decision: "APPROVE",
+        requestId: "smoke-risk-missing",
+      }),
+    });
+    assert.equal(noRiskConfirm.status, 422);
+
+    // Approving WITH bound riskEscalationConfirm -> 200
+    const withRiskConfirm = await reqJson(jarA, "/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({
+        approvalId: bigDraft.id,
+        decision: "APPROVE",
+        requestId: "smoke-risk-confirmed",
+        riskEscalationConfirm: {
+          confirmed: true,
+          approvalId: bigDraft.id,
+          draftVersion: bigDraft.draftVersion ?? 1,
+          totalSpendRp: 2_436_000,
+        },
+      }),
+    });
+    assert.equal(withRiskConfirm.status, 200);
+
+    // Editing smallDraft PRD-005 from 10 to 15 (780k -> plan total 3,216,000 > 3,000,000) -> 422
+    const overPlan = await reqJson(jarA, "/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({
+        approvalId: smallDraft.id,
+        decision: "APPROVE",
+        requestId: "smoke-over-3m",
+        editedPoItems: [{ productId: "PRD-005", quantity: 15 }],
+      }),
+    });
+    assert.equal(overPlan.status, 422);
+
+    // Approving smallDraft at 10 (520k -> plan total 2,956,000 <= 3,000,000) -> 200 (no double subtraction!)
+    const okSecond = await reqJson(jarA, "/api/approvals", {
+      method: "POST",
+      body: JSON.stringify({
+        approvalId: smallDraft.id,
+        decision: "APPROVE",
+        requestId: "smoke-ok-second",
+      }),
+    });
+    assert.equal(okSecond.status, 200);
+    assert.equal(okSecond.json.db.store.cashBalanceRp, 8_450_000 - 2_956_000);
+
+    // Two-tab stale version conflict -> 409 with synced state & version!
+    const staleVer = okSecond.json.version;
+    await reqJson(jarA, "/api/reset", { method: "POST" });
+    const conflictRes = await reqJson(jarA, "/api/cashflow", {
+      method: "POST",
+      body: JSON.stringify({
+        type: "IN",
+        amountRp: 100_000,
+        description: "Tab usang setelah reset",
+        expectedVersion: staleVer,
+      }),
+    });
+    assert.equal(conflictRes.status, 409);
+    assert.equal(conflictRes.json.code, "STATE_VERSION_CONFLICT");
+    const syncedAfterConflict = await reqJson(jarA, "/api/state");
+    assert.equal(syncedAfterConflict.status, 200);
+    assert.equal(syncedAfterConflict.json.db.store.cashBalanceRp, 8_450_000);
   });
 
   console.log(`\nALL ${results.length} HTTP SMOKE GROUPS PASSED (13/13 routes verified).`);

@@ -604,7 +604,7 @@ export function createInitialSeedDatabase(): KasStokDatabase {
         summary:
           "Menyetujui PO-20261220-001 ke PT Metro Tekno Aksesoris (Rp600.000)",
         details:
-          "Diverifikasi melalui gerbang Human-in-the-Loop sebelum dikirim melalui Email Resend pemasok.",
+          "Diverifikasi melalui gerbang Human-in-the-Loop; pembelian dan penerimaan disimulasikan saat disetujui dengan tujuan surel sintetis (mode simulasi lokal).",
         badge: "APPROVED",
       },
       {
@@ -614,9 +614,9 @@ export function createInitialSeedDatabase(): KasStokDatabase {
         actorLabel: "Policy Guardrail Engine",
         eventType: "POLICY_ACTIVE",
         summary:
-          "Guardrail aktif: Batas belanja otomatis Rp1.000.000 | Cadangan kas aman Rp5.000.000 | Batas diskon 15%",
+          "Guardrail aktif: Ambang eskalasi risiko Rp1.000.000 | Cadangan kas aman Rp5.000.000 | Plafon keras diskon 15%",
         details:
-          "Setiap aksi agen AI yang melampaui ambang risiko atau mengirim email eksternal (Resend API) wajib ditahan di Gerbang Persetujuan.",
+          "Semua aksi kritis wajib ditahan di Gerbang Persetujuan HITL; PO di atas ambang risiko memerlukan konfirmasi ekstra terikat nilai, versi, dan draf tanpa menghapus batas keras plafon atau cadangan kas.",
         badge: "GUARDED",
       },
     ],

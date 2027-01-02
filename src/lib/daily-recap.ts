@@ -1,5 +1,8 @@
 import { Product } from "@/types/kasstok";
-import { computeUnitEconomics } from "@/lib/agent/policy";
+import {
+  computeUnitEconomics,
+  validateActivePromoForProduct,
+} from "@/lib/agent/policy";
 
 export const UNIFIED_SAMPLE_DAILY_ROWS: Array<[string, number, string]> = [
   ["FAS-Koko-L", 3, "Shopee Mall UMKM"],
@@ -58,6 +61,10 @@ export interface DailyRecapSummary {
   totalExpensesRp: number;
   netCashflowRp: number;
   projectedCashAfterRp: number | null;
+  minSafeCashReserveRp: number | null;
+  reserveDeltaRp: number | null;
+  breachesReserve: boolean;
+  reserveDeficitRp: number;
   urgentProductIds: string[];
   unmatchedLines: string[];
   syntheticBuyerAssumptionNote: string;
@@ -162,7 +169,11 @@ function parseStrictPositiveInt(raw: string): number | null {
 export function calculateDailyCsvRecap(
   rawCsv: string,
   products: Product[],
-  currentCashBalanceRp?: number
+  currentCashBalanceRp?: number,
+  options?: {
+    minSafeCashReserveRp?: number;
+    maxAutoDiscountPercent?: number;
+  }
 ): DailyRecapSummary {
   const cleanedRaw = rawCsv.replace(/^\uFEFF/, "");
   const rawLines = cleanedRaw.split(/\r?\n/);
@@ -308,6 +319,19 @@ export function calculateDailyCsvRecap(
         message: `Penjualan kumulatif SKU ${product.sku} (${totalQty} ${product.unit} lintas baris ${lineNumbers.join(", ")}) melebihi stok gudang tersedia (${product.currentStock} ${product.unit}).`,
       });
     }
+    const promoCheck = validateActivePromoForProduct(
+      product,
+      options?.maxAutoDiscountPercent
+    );
+    if (!promoCheck.valid) {
+      errors.push({
+        lineNumber: lineNumbers[0],
+        rawLine: `${product.sku} (diskon ${product.activeDiscountPercent}%)`,
+        message:
+          promoCheck.error ||
+          `SKU ${product.sku} memiliki diskon promo aktif yang melanggar aturan HPP atau batas diskon.`,
+      });
+    }
   }
 
   // Build per-channel breakdown with cumulative stock projection per productId
@@ -358,6 +382,15 @@ export function calculateDailyCsvRecap(
   const netCashflowRp = grossRevenueRp - totalExpensesRp;
 
   let projectedCashAfterRp: number | null = null;
+  const minSafeCashReserveRp =
+    typeof options?.minSafeCashReserveRp === "number" &&
+    Number.isFinite(options.minSafeCashReserveRp)
+      ? Math.max(0, Math.round(options.minSafeCashReserveRp))
+      : null;
+  let reserveDeltaRp: number | null = null;
+  let breachesReserve = false;
+  let reserveDeficitRp = 0;
+
   if (
     typeof currentCashBalanceRp === "number" &&
     Number.isFinite(currentCashBalanceRp)
@@ -371,6 +404,17 @@ export function calculateDailyCsvRecap(
         rawLine: `Total EXPENSE Rp${totalExpensesRp.toLocaleString("id-ID")}`,
         message: `Total biaya operasional (Rp${totalExpensesRp.toLocaleString("id-ID")}) melebihi saldo kas setelah penjualan (Rp${cashAfterSales.toLocaleString("id-ID")}).`,
       });
+    }
+    if (minSafeCashReserveRp !== null) {
+      reserveDeltaRp = projectedCashAfterRp - minSafeCashReserveRp;
+      if (
+        projectedCashAfterRp >= 0 &&
+        projectedCashAfterRp < minSafeCashReserveRp &&
+        projectedCashAfterRp < currentCashBalanceRp
+      ) {
+        breachesReserve = true;
+        reserveDeficitRp = minSafeCashReserveRp - projectedCashAfterRp;
+      }
     }
   }
 
@@ -400,6 +444,10 @@ export function calculateDailyCsvRecap(
     totalExpensesRp,
     netCashflowRp,
     projectedCashAfterRp,
+    minSafeCashReserveRp,
+    reserveDeltaRp,
+    breachesReserve,
+    reserveDeficitRp,
     urgentProductIds,
     unmatchedLines,
     syntheticBuyerAssumptionNote:

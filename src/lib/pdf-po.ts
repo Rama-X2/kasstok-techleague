@@ -1,5 +1,5 @@
 import { PurchaseOrder, StoreProfile } from "@/types/kasstok";
-import { escapeHtml } from "@/lib/validation";
+import { escapeHtml, formatJakartaDateTime } from "@/lib/validation";
 
 export function formatRp(amount: number): string {
   return `Rp${Math.round(amount).toLocaleString("id-ID")}`;
@@ -165,7 +165,7 @@ export function openPrintablePurchaseOrder(
     <div style="text-align:right;font-size:13px;line-height:1.55;">
       <div style="font-weight:800;font-size:17px;letter-spacing:-0.02em;color:#18181b;">KasStok</div>
       <div style="color:#52525b;">${escapeHtml(store.storeName)}</div>
-      <div style="font-size:12px;color:#71717a;">Otorisasi: ${new Date(po.approvedAt).toLocaleString("id-ID")}</div>
+      <div style="font-size:12px;color:#71717a;">Otorisasi: ${formatJakartaDateTime(po.approvedAt)}</div>
     </div>
   </div>
 

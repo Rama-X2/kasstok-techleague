@@ -82,7 +82,13 @@ import {
   parseSpreadsheetFile,
 } from "@/lib/report-export";
 import { UNIFIED_SAMPLE_DAILY_CSV } from "@/lib/daily-recap";
-import { escapeCsvCell, jakartaDateSlug } from "@/lib/validation";
+import { resolvePlanApprovalContext } from "@/lib/agent/policy";
+import {
+  escapeCsvCell,
+  formatJakartaDateTime,
+  formatJakartaTime,
+  jakartaDateSlug,
+} from "@/lib/validation";
 
 interface KasStokWorkspaceProps {
   initialDb: KasStokDatabase;
@@ -104,7 +110,7 @@ const QUICK_SCENARIOS: Array<{
 }> = [
   {
     title: "Audit stok kritis & siapkan PO aman kas",
-    hint: "Bandingkan 3 pemasok, jaga cadangan kas & kirim email PO",
+    hint: "Bandingkan 3 pemasok, jaga cadangan kas & siapkan draf PO",
     prompt:
       "Cek barang yang stoknya kritis minggu ini, sesuaikan dengan batas aman saldo kas toko, bandingkan harga grosir supplier terbaik, lalu siapkan draf Purchase Order.",
     intent: "RESTOCK",
@@ -896,6 +902,7 @@ export function KasStokWorkspace({
     costPriceRp: number;
     sellingPriceRp: number;
     unit: string;
+    endActivePromo?: boolean;
   }): Promise<ModalSubmitResult> => {
     setErrorMessage(null);
     try {
@@ -926,7 +933,9 @@ export function KasStokWorkspace({
       }
       applyServerSnapshot(out.db, out.version, out.runtimeInfo);
       setBannerMessage(
-        `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
+        data.endActivePromo
+          ? `Promo aktif pada "${out.product.name}" (${out.product.sku}) berhasil diakhiri.`
+          : `Detail produk "${out.product.name}" (${out.product.sku}) berhasil diperbarui.`
       );
       return { ok: true };
     } catch (err) {
@@ -1200,14 +1209,35 @@ export function KasStokWorkspace({
               : `${item.sku} +${item.quantity}`;
           }
         );
+
+        let proofTargetBudgetRp: number | null = null;
+        let proofRemainingBudgetRp: number | null = null;
+        if (targetDraft && targetDraft.payload.kind === "CREATE_AND_SEND_PO") {
+          const prevCtx = resolvePlanApprovalContext(db, targetDraft);
+          const effectiveTarget =
+            prevCtx.draftCeilingRp ?? prevCtx.planTargetBudgetRp ?? null;
+          if (effectiveTarget !== null) {
+            proofTargetBudgetRp = effectiveTarget;
+            proofRemainingBudgetRp = Math.max(
+              0,
+              effectiveTarget -
+                (prevCtx.draftCeilingRp !== null ? 0 : prevCtx.planPaidSpendRp) -
+                data.createdPo.totalAmountRp
+            );
+          }
+        }
+
         setLastDecisionProof({
           kind: "PO_APPROVED",
           timestamp: new Date().toISOString(),
           approvalId: payload.approvalId,
-          headline: `PO ${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).`,
+          headline: `${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).`,
+          poId: data.createdPo.id,
           po: data.createdPo,
           cashBeforeRp: prevCashBalanceRp,
           cashAfterRp: data.db.store.cashBalanceRp,
+          targetBudgetRp: proofTargetBudgetRp,
+          remainingBudgetRp: proofRemainingBudgetRp,
           stockSummary: stockParts.join(", "),
           emailDispatch: dispatch,
         });
@@ -1217,8 +1247,8 @@ export function KasStokWorkspace({
           dispatch?.dispatchStatus === "UNKNOWN";
         setBannerMessage(
           failedEmail
-            ? `PO ${data.createdPo.poNumber} disetujui, email ${dispatch?.dispatchStatus === "UNKNOWN" ? "status tidak pasti" : "gagal"} (stok disimulasikan diterima; gunakan tombol Kirim Ulang Email Saja).`
-            : `PO ${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).${emailStatusPhrase}`
+            ? `${data.createdPo.poNumber} disetujui, surel ${dispatch?.dispatchStatus === "UNKNOWN" ? "status tidak pasti" : "gagal"} (stok disimulasikan diterima; gunakan tombol Kirim Ulang Email Saja).`
+            : `${data.createdPo.poNumber} disetujui (pembelian dan penerimaan disimulasikan saat disetujui).${emailStatusPhrase}`
         );
       } else if (payload.decision === "APPROVE") {
         setLastCreatedPo(null);
@@ -2094,17 +2124,20 @@ export function KasStokWorkspace({
                       const skus = proactiveTransitions
                         .map((t) => t.product.sku)
                         .join(", ");
-                      const draftPrompt = `Simulasikan rencana restock aman kas untuk SKU terdampak (${skus}) dengan memperhitungkan MOQ pemasok dan cadangan kas minimum.`;
+                      const draftPrompt = `Siapkan draf PO aman kas untuk SKU terdampak (${skus}) dengan memperhitungkan MOQ pemasok dan cadangan kas minimum.`;
                       setPromptInput(draftPrompt);
                       setActiveTab("COMMAND_CENTER");
                       setProactiveTransitions([]);
                       setBannerMessage(
-                        `Instruksi tinjauan rencana untuk ${skus} telah disiapkan. Klik "Tinjau rencana stok" atau "Jalankan Agen AI" bila siap diproses.`
+                        `Instruksi untuk ${skus} telah diisi di kolom perintah. Tinjau lalu klik "Jalankan Agen AI" untuk memproses (tombol "Audit semua stok" tidak menimpa teks ini).`
                       );
+                      setTimeout(() => {
+                        document.getElementById("main-agent-prompt")?.focus();
+                      }, 80);
                     }}
                     className="min-h-[38px] rounded-xl bg-[#1D4ED8] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#1E40AF]"
                   >
-                    Tinjau rencana
+                    Siapkan instruksi SKU ini
                   </button>
                   <button
                     type="button"
@@ -2202,7 +2235,7 @@ export function KasStokWorkspace({
           {/* TAB 1: COMMAND CENTER & HITL GATE */}
           {activeTab === "COMMAND_CENTER" && (
             <div className="space-y-4 lg:space-y-5">
-              {/* Primary Decision Hero Strip (Visible right in first viewport on 390x844, 1280x800, 1440x900) */}
+              {/* Primary Decision Hero Strip (Urgency & Spendable Room First, Zero Redundancy with SummaryMetrics) */}
               <section
                 aria-label="Keputusan prioritas pengadaan"
                 className="ks-card flex flex-col gap-3.5 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
@@ -2211,11 +2244,11 @@ export function KasStokWorkspace({
                   <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#475569]">
                     <span className="inline-flex items-center gap-1.5 rounded-md border border-[#D7E0EB] bg-[#F4F7FB] px-2 py-0.5 font-mono text-[#0F172A]">
                       {liveRuntimeInfo.geminiConfigured
-                        ? `Gemini (${liveRuntimeInfo.geminiModel})`
-                        : "Mesin Lokal Deterministik"}
+                        ? `Konfigurasi: Gemini (${liveRuntimeInfo.geminiModel})`
+                        : "Konfigurasi: Mesin Lokal Deterministik"}
                     </span>
-                    <span className="tabular-nums">
-                      Saldo aktif {formatRp(db.store.cashBalanceRp)}
+                    <span className="text-xs text-[#475569]">
+                      Semua aksi kritis ditahan di HITL
                     </span>
                   </div>
                   <p className="mt-1.5 text-sm font-semibold leading-snug text-[#0F172A] tabular-nums">
@@ -2225,20 +2258,12 @@ export function KasStokWorkspace({
                     {lowProductsCount > 0
                       ? `, ${lowProductsCount} stok menipis`
                       : ""}
-                    . Ruang belanja{" "}
-                    <span className="text-[#047857]">
+                    {" "}&bull; Ruang belanja aman{" "}
+                    <span className="whitespace-nowrap text-[#047857]">
                       {formatRp(safeSpendableRp)}
-                    </span>{" "}
-                    setelah cadangan {formatRp(db.guardrails.minSafeCashReserveRp)}
+                    </span>
                     .
                   </p>
-                  {db.store.pendingPayablesRp > 0 && (
-                    <p className="mt-0.5 text-xs text-[#475569] tabular-nums">
-                      Tagihan pemasok terbuka:{" "}
-                      {formatRp(db.store.pendingPayablesRp)} (informasi terpisah,
-                      belum dikurangkan dari saldo aktif).
-                    </p>
-                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -2246,7 +2271,7 @@ export function KasStokWorkspace({
                     type="button"
                     disabled={isRunningAgent}
                     onClick={() => {
-                      setPromptInput(QUICK_SCENARIOS[0].prompt);
+                      // Runs full low-stock audit directly WITHOUT overwriting typed promptInput!
                       void handleRunAgent(QUICK_SCENARIOS[0].prompt, {
                         intent: "RESTOCK",
                       });
@@ -2257,8 +2282,30 @@ export function KasStokWorkspace({
                     <span>
                       {isRunningAgent
                         ? "Menyusun rencana..."
-                        : "Tinjau rencana stok"}
+                        : "Audit semua stok"}
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isRunningAgent}
+                    onClick={() => {
+                      const demoPrompt =
+                        "Siapkan draf PO untuk FAS-Pash-Htm dengan plafon Rp500.000";
+                      setPromptInput(demoPrompt);
+                      setBannerMessage(
+                        'Contoh revisi pemasok (FAS-Pash-Htm, plafon Rp500.000) telah diisi di kolom perintah. Tinjau lalu klik "Jalankan Agen AI".'
+                      );
+                      setTimeout(() => {
+                        const el = document.getElementById("main-agent-prompt");
+                        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        el?.focus({ preventScroll: true });
+                      }, 60);
+                    }}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#1D4ED8]/30 bg-[#EFF6FF] px-3.5 py-2 text-xs font-bold text-[#1D4ED8] hover:bg-blue-100 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Coba revisi pemasok</span>
                   </button>
 
                   {pendingApprovals.length > 0 && (
@@ -2423,16 +2470,9 @@ export function KasStokWorkspace({
                 >
                   <ApprovalQueue
                     headingRef={approvalHeadingRef}
-                    allApprovals={db.pendingApprovals}
+                    db={db}
                     pendingApprovals={pendingApprovals}
-                    suppliers={db.suppliers}
-                    emailDispatches={db.emailDispatches}
-                    store={db.store}
-                    minSafeCashReserveRp={db.guardrails.minSafeCashReserveRp}
-                    maxAutoSpendRp={db.guardrails.maxAutoSpendRp}
-                    maxAutoDiscountPercent={
-                      db.guardrails.maxAutoDiscountPercent
-                    }
+                    resendConfigured={liveRuntimeInfo.resendConfigured}
                     isBusyExternal={isRunningAgent}
                     retryingEmailId={retryingEmailId}
                     lastDecisionProof={lastDecisionProof}
@@ -2467,11 +2507,7 @@ export function KasStokWorkspace({
                           }`}
                         >
                           #{db.agentRuns.length - idx} (
-                          {new Date(r.createdAt).toLocaleTimeString("id-ID", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                          )
+                          {formatJakartaTime(r.createdAt)})
                         </button>
                       ))}
                     </div>
@@ -2479,6 +2515,9 @@ export function KasStokWorkspace({
 
                   <ExecutionTracePanel
                     latestRun={latestRun}
+                    allApprovals={db.pendingApprovals}
+                    purchaseOrders={db.purchaseOrders}
+                    emailDispatches={db.emailDispatches}
                     isLoading={isRunningAgent}
                     lastErrorMessage={errorMessage}
                     generatedReports={db.generatedReports}
@@ -2575,10 +2614,7 @@ export function KasStokWorkspace({
                                 </div>
                                 <div className="text-xs text-[#475569]">
                                   {rep.rows.length} baris &bull;{" "}
-                                  {new Date(rep.createdAt).toLocaleTimeString(
-                                    "id-ID",
-                                    { hour: "2-digit", minute: "2-digit" }
-                                  )}
+                                  {formatJakartaTime(rep.createdAt)}
                                 </div>
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -3405,7 +3441,7 @@ export function KasStokWorkspace({
                       Riwayat Purchase Order (PO) Terotorisasi
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Setiap PO dikirim ke Email Resend pemasok dan dapat dicetak menjadi dokumen PDF resmi.
+                      Setiap PO memproses surel tujuan sintetis melalui Resend (kotak uji server atau simulasi lokal, tanpa alamat pribadi) dan dapat dicetak menjadi PDF resmi.
                     </p>
                   </div>
 
@@ -3460,7 +3496,7 @@ export function KasStokWorkspace({
                             </div>
                             <div className="text-[11px] text-slate-500">
                               Validator: {po.approvedBy} &bull;{" "}
-                              {new Date(po.approvedAt).toLocaleString("id-ID")}
+                              {formatJakartaDateTime(po.approvedAt)}
                             </div>
                             <div className="mt-0.5 text-[10.5px] text-slate-500">
                               {po.stockReceiptNote ||
@@ -3568,11 +3604,11 @@ export function KasStokWorkspace({
                             Skor {sup.reliabilityScore}%
                           </span>
                         </div>
-                        <div className="mt-1 break-all text-[11px] text-slate-500">
-                          {sup.city} &bull; Kirim {sup.leadTimeDays} hr &bull;{" "}
-                          <span className="font-mono text-slate-700">
-                            {sup.email}
-                          </span>
+                        <div className="mt-1 text-[11px] text-slate-500">
+                          {sup.city} &bull; Kirim {sup.leadTimeDays} hr
+                        </div>
+                        <div className="mt-0.5 break-words font-mono text-[11px] text-slate-700">
+                          {sup.email}
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-600">
                           <span>
@@ -3634,14 +3670,14 @@ export function KasStokWorkspace({
                                   {badge.label}
                                 </span>
                                 <span className="font-mono text-xs text-[#475569]">
-                                  {new Date(em.sentAt).toLocaleTimeString("id-ID")}
+                                  {formatJakartaTime(em.sentAt)}
                                 </span>
                               </div>
                               <div className="mt-1 font-semibold text-[#0F172A]">
                                 {em.subject}
                               </div>
                               <div className="break-all font-mono text-xs text-[#475569]">
-                                Tampilan: {em.to}
+                                Tujuan sintetis: {em.to} ({em.mode === "LIVE_RESEND_API" ? "Kotak uji server" : "Simulasi lokal"})
                               </div>
                             </div>
                           );
@@ -3700,7 +3736,7 @@ export function KasStokWorkspace({
                         className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-semibold text-slate-900 tabular-nums focus:border-blue-600 focus:outline-none"
                       />
                       <p className="mt-1 text-[10.5px] text-slate-500">
-                        Bukan izin belanja otomatis: semua aksi kritis tetap memerlukan HITL; nilai di atas ambang ini memicu peringatan eskalasi risiko ekstra.
+                        Bukan izin belanja otomatis: semua aksi kritis tetap memerlukan HITL; nilai di atas ambang ini mewajibkan konfirmasi risiko ekstra yang terikat ke nilai, versi, dan draf (kedaluwarsa bila diedit) tanpa menghapus batas keras plafon atau cadangan kas.
                       </p>
                     </div>
 
@@ -3890,7 +3926,7 @@ export function KasStokWorkspace({
                             </span>
                           </div>
                           <span className="font-mono text-[10px] text-slate-400">
-                            {new Date(log.timestamp).toLocaleString("id-ID")}
+                            {formatJakartaDateTime(log.timestamp)}
                           </span>
                         </div>
                         <div className="mt-1 font-medium text-slate-800">

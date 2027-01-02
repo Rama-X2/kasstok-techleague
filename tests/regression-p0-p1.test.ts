@@ -223,18 +223,31 @@ test("3. P0-A: Two drafts against the same cash balance cannot breach cash reser
     },
   });
 
-  // First approval succeeds: cash becomes 8.45M - 2.07M = 6.38M (spendable room now 1.38M)
+  // First approval succeeds (with bound extra confirmation since 2.07M > 1M threshold):
+  // cash becomes 8.45M - 2.07M = 6.38M (spendable room now 1.38M)
   await resolvePendingApprovalInSession(sid, {
     approvalId: ids.id1,
     decision: "APPROVE",
+    riskEscalationConfirm: {
+      confirmed: true,
+      approvalId: ids.id1,
+      draftVersion: 1,
+      totalSpendRp: 2_070_000,
+    },
   });
 
-  // Second approval (2.125M) would push cash to 4.255M < 5M reserve -> MUST fail with 422!
+  // Second approval (2.125M) would push cash to 4.255M < 5M reserve -> MUST fail with 422 even WITH risk confirmation!
   await assert.rejects(
     () =>
       resolvePendingApprovalInSession(sid, {
         approvalId: ids.id2,
         decision: "APPROVE",
+        riskEscalationConfirm: {
+          confirmed: true,
+          approvalId: ids.id2,
+          draftVersion: 1,
+          totalSpendRp: 2_125_000,
+        },
       }),
     (err: unknown) => err instanceof BusinessRuleError && err.status === 422
   );

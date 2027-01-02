@@ -15,10 +15,9 @@ import {
 } from "lucide-react";
 import {
   EmailDispatchRecord,
+  KasStokDatabase,
   PendingApproval,
   PurchaseOrder,
-  StoreProfile,
-  Supplier,
 } from "@/types/kasstok";
 import { formatRp } from "@/lib/pdf-po";
 import {
@@ -34,23 +33,21 @@ export interface DecisionProofRecord {
   timestamp: string;
   approvalId: string;
   headline: string;
+  poId?: string;
   po?: PurchaseOrder;
   cashBeforeRp: number;
   cashAfterRp: number;
+  targetBudgetRp?: number | null;
+  remainingBudgetRp?: number | null;
   stockSummary?: string;
   emailDispatch?: EmailDispatchRecord;
 }
 
 interface ApprovalQueueProps {
   headingRef?: React.RefObject<HTMLHeadingElement | null>;
-  allApprovals: PendingApproval[];
+  db: KasStokDatabase;
   pendingApprovals: PendingApproval[];
-  suppliers: Supplier[];
-  emailDispatches: EmailDispatchRecord[];
-  store: StoreProfile;
-  minSafeCashReserveRp: number;
-  maxAutoSpendRp: number;
-  maxAutoDiscountPercent: number;
+  resendConfigured: boolean;
   isBusyExternal: boolean;
   retryingEmailId: string | null;
   lastDecisionProof: DecisionProofRecord | null;
@@ -74,14 +71,9 @@ interface ApprovalQueueProps {
 
 export function ApprovalQueue({
   headingRef,
-  allApprovals,
+  db,
   pendingApprovals,
-  suppliers,
-  emailDispatches,
-  store,
-  minSafeCashReserveRp,
-  maxAutoSpendRp,
-  maxAutoDiscountPercent,
+  resendConfigured,
   isBusyExternal,
   retryingEmailId,
   lastDecisionProof,
@@ -95,8 +87,41 @@ export function ApprovalQueue({
   onOpenAuditTab,
   onOpenProcurementTab,
 }: ApprovalQueueProps) {
+  const allApprovals = db.pendingApprovals;
+  const emailDispatches = db.emailDispatches;
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null);
   const [otherDraftsOpen, setOtherDraftsOpen] = useState(false);
+
+  // Derive LIVE PO and Email Dispatch for lastDecisionProof so RETRY_EMAIL & reloads update proof immediately!
+  const liveDecisionProof = useMemo(() => {
+    if (!lastDecisionProof) return null;
+    const livePo =
+      (lastDecisionProof.poId
+        ? db.purchaseOrders.find((p) => p.id === lastDecisionProof.poId)
+        : undefined) ??
+      db.purchaseOrders.find(
+        (p) => p.approvalId === lastDecisionProof.approvalId
+      ) ??
+      lastDecisionProof.po;
+    const liveApproval = db.pendingApprovals.find(
+      (a) => a.id === lastDecisionProof.approvalId
+    );
+    const liveDispatch =
+      (liveApproval?.dispatchId
+        ? db.emailDispatches.find(
+            (e) => e.dispatchId === liveApproval.dispatchId
+          )
+        : undefined) ??
+      db.emailDispatches.find(
+        (e) => e.approvalId === lastDecisionProof.approvalId
+      ) ??
+      lastDecisionProof.emailDispatch;
+    return {
+      ...lastDecisionProof,
+      po: livePo,
+      emailDispatch: liveDispatch,
+    };
+  }, [lastDecisionProof, db.purchaseOrders, db.pendingApprovals, db.emailDispatches]);
 
   const activeDraft = useMemo(() => {
     if (pendingApprovals.length === 0) return null;
@@ -119,15 +144,15 @@ export function ApprovalQueue({
 
   return (
     <div className="space-y-4">
-      {/* Decision Proof Panel (shown right near the gate immediately after decision) */}
-      {lastDecisionProof && (
+      {/* Decision Proof Panel (live-synced with DB for email retries and status updates) */}
+      {liveDecisionProof && (
         <section
           aria-label="Bukti keputusan terakhir"
           className={`ks-card overflow-hidden border-l-4 ${
-            lastDecisionProof.kind === "REJECTED"
+            liveDecisionProof.kind === "REJECTED"
               ? "border-l-[#475569]"
-              : lastDecisionProof.emailDispatch?.dispatchStatus === "FAILED" ||
-                  lastDecisionProof.emailDispatch?.dispatchStatus === "UNKNOWN"
+              : liveDecisionProof.emailDispatch?.dispatchStatus === "FAILED" ||
+                  liveDecisionProof.emailDispatch?.dispatchStatus === "UNKNOWN"
                 ? "border-l-[#92400E]"
                 : "border-l-[#047857]"
           }`}
@@ -135,50 +160,72 @@ export function ApprovalQueue({
           <div className="border-b border-[#D7E0EB] bg-[#F8FAFC] px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
-                {lastDecisionProof.kind === "REJECTED" ? (
+                {liveDecisionProof.kind === "REJECTED" ? (
                   <XCircle className="h-4 w-4 text-[#475569]" aria-hidden="true" />
                 ) : (
                   <CheckCircle2 className="h-4 w-4 text-[#047857]" aria-hidden="true" />
                 )}
                 <span>Bukti Keputusan Terbaru</span>
               </div>
-              {lastDecisionProof.po && (
+              {liveDecisionProof.po && (
                 <span className="rounded-md border border-blue-200 bg-[#EFF6FF] px-2 py-0.5 font-mono text-xs font-bold text-[#1D4ED8]">
-                  {lastDecisionProof.po.poNumber}
+                  {liveDecisionProof.po.poNumber}
                 </span>
               )}
             </div>
             <p className="mt-1 text-xs text-[#475569]">
-              {lastDecisionProof.headline}
+              {liveDecisionProof.headline}
             </p>
           </div>
 
           <div className="space-y-2.5 p-4 text-xs">
-            <div className="grid grid-cols-2 gap-2.5 tabular-nums">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 tabular-nums">
               <div className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-2.5">
                 <div className="text-[#475569]">Perubahan saldo</div>
                 <div className="mt-0.5 font-bold text-[#0F172A]">
-                  {formatRp(lastDecisionProof.cashBeforeRp)} &rarr;{" "}
-                  <span className="text-[#1D4ED8]">
-                    {formatRp(lastDecisionProof.cashAfterRp)}
+                  <span className="whitespace-nowrap">
+                    {formatRp(liveDecisionProof.cashBeforeRp)}
+                  </span>{" "}
+                  &rarr;{" "}
+                  <span className="whitespace-nowrap text-[#1D4ED8]">
+                    {formatRp(liveDecisionProof.cashAfterRp)}
                   </span>
                 </div>
               </div>
               <div className="rounded-xl border border-[#D7E0EB] bg-[#F8FAFC] p-2.5">
                 <div className="text-[#475569]">Stok simulasi</div>
                 <div className="mt-0.5 font-semibold text-[#0F172A]">
-                  {lastDecisionProof.stockSummary || "Tidak berubah"}
+                  {liveDecisionProof.stockSummary || "Tidak berubah"}
                 </div>
               </div>
+              {liveDecisionProof.targetBudgetRp !== undefined &&
+                liveDecisionProof.targetBudgetRp !== null &&
+                liveDecisionProof.remainingBudgetRp !== undefined &&
+                liveDecisionProof.remainingBudgetRp !== null && (
+                  <div className="rounded-xl border border-blue-200 bg-[#EFF6FF] p-2.5 sm:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[#475569]">
+                        Plafon rencana:{" "}
+                        <strong className="whitespace-nowrap text-[#0F172A]">
+                          {formatRp(liveDecisionProof.targetBudgetRp)}
+                        </strong>
+                      </span>
+                      <span className="whitespace-nowrap font-bold text-[#047857]">
+                        Sisa plafon:{" "}
+                        {formatRp(Math.max(0, liveDecisionProof.remainingBudgetRp))}
+                      </span>
+                    </div>
+                  </div>
+                )}
             </div>
 
-            {lastDecisionProof.emailDispatch && (() => {
+            {liveDecisionProof.emailDispatch && (() => {
               const badge = buildShortPoBadgeLabel(
-                lastDecisionProof.emailDispatch.dispatchStatus
+                liveDecisionProof.emailDispatch.dispatchStatus
               );
               const needsRetry =
-                lastDecisionProof.emailDispatch.dispatchStatus === "FAILED" ||
-                lastDecisionProof.emailDispatch.dispatchStatus === "UNKNOWN";
+                liveDecisionProof.emailDispatch.dispatchStatus === "FAILED" ||
+                liveDecisionProof.emailDispatch.dispatchStatus === "UNKNOWN";
               return (
                 <div className="rounded-xl border border-[#D7E0EB] bg-white p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -193,21 +240,39 @@ export function ApprovalQueue({
                     </span>
                   </div>
                   <div className="mt-1 break-all text-[#475569]">
-                    Tampilan:{" "}
+                    Tujuan sintetis:{" "}
                     <span className="font-mono text-[#0F172A]">
-                      {lastDecisionProof.emailDispatch.to}
+                      {liveDecisionProof.emailDispatch.to}
                     </span>
                   </div>
+                  <div className="mt-0.5 text-[11px] text-[#475569]">
+                    Mode:{" "}
+                    <strong className="text-[#0F172A]">
+                      {liveDecisionProof.emailDispatch.mode === "LIVE_RESEND_API"
+                        ? "Kotak uji server (Resend)"
+                        : "Simulasi lokal"}
+                    </strong>
+                    {liveDecisionProof.emailDispatch.resendMessageId && (
+                      <span className="ml-1.5 font-mono">
+                        (ID: {liveDecisionProof.emailDispatch.resendMessageId})
+                      </span>
+                    )}
+                  </div>
+                  {liveDecisionProof.emailDispatch.errorDetail && (
+                    <div className="mt-1 text-[#B91C1C]">
+                      {liveDecisionProof.emailDispatch.errorDetail}
+                    </div>
+                  )}
                   {needsRetry && (
                     <button
                       type="button"
                       disabled={retryingEmailId !== null}
                       onClick={() =>
                         void onRetryEmailOnly(
-                          lastDecisionProof.approvalId,
-                          lastDecisionProof.po?.poNumber ||
-                            lastDecisionProof.approvalId,
-                          lastDecisionProof.emailDispatch?.dispatchStatus ===
+                          liveDecisionProof.approvalId,
+                          liveDecisionProof.po?.poNumber ||
+                            liveDecisionProof.approvalId,
+                          liveDecisionProof.emailDispatch?.dispatchStatus ===
                             "UNKNOWN"
                         )
                       }
@@ -215,7 +280,7 @@ export function ApprovalQueue({
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>
-                        {retryingEmailId === lastDecisionProof.approvalId
+                        {retryingEmailId === liveDecisionProof.approvalId
                           ? "Mengirim ulang..."
                           : "Kirim Ulang Email Saja"}
                       </span>
@@ -257,10 +322,10 @@ export function ApprovalQueue({
             )}
 
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {lastDecisionProof.po && (
+              {liveDecisionProof.po && (
                 <button
                   type="button"
-                  onClick={() => onPrintPo(lastDecisionProof.po!)}
+                  onClick={() => onPrintPo(liveDecisionProof.po!)}
                   className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#1E40AF]"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -329,15 +394,13 @@ export function ApprovalQueue({
                 aria-hidden="true"
               />
               <div className="text-sm font-bold text-[#0F172A]">
-                Antrean persetujuan kosong
+                Tidak ada draf yang menunggu
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                Draf <em>Purchase Order</em> pemasok, promo stok mengendap, dan
-                surel peringatan stok menipis akan berhenti di sini untuk
-                ditinjau.{" "}
-                <strong className="text-[#0F172A]">
-                  Belum ada uang kas yang keluar atau email dikirim.
-                </strong>
+                Draf <em>Purchase Order</em>, promo stok mengendap, dan
+                peringatan stok menipis yang baru akan berhenti di sini untuk
+                ditinjau sebelum dieksekusi. Seluruh keputusan sebelumnya
+                tercatat di <strong>Riwayat audit demo</strong>.
               </p>
             </div>
           ) : (
@@ -345,13 +408,10 @@ export function ApprovalQueue({
               {/* 1 Active Card on Top */}
               <ApprovalGateCard
                 key={activeDraft.id}
+                db={db}
                 approval={activeDraft}
                 previousApproval={previousApprovalForActive}
-                suppliers={suppliers}
-                currentCashBalanceRp={store.cashBalanceRp}
-                minSafeCashReserveRp={minSafeCashReserveRp}
-                maxAutoSpendRp={maxAutoSpendRp}
-                maxAutoDiscountPercent={maxAutoDiscountPercent}
+                resendConfigured={resendConfigured}
                 isBusyExternal={isBusyExternal}
                 onResolve={onResolve}
                 onRevise={onRevise}
@@ -462,8 +522,14 @@ export function ApprovalQueue({
                       {em.subject}
                     </div>
                     <div className="mt-0.5 break-all text-[#475569]">
-                      Tampilan:{" "}
-                      <span className="font-mono text-[#0F172A]">{em.to}</span>
+                      Tujuan sintetis:{" "}
+                      <span className="font-mono text-[#0F172A]">{em.to}</span>{" "}
+                      &bull;{" "}
+                      <span>
+                        {em.mode === "LIVE_RESEND_API"
+                          ? "Kotak uji server"
+                          : "Simulasi lokal"}
+                      </span>
                     </div>
                     {em.errorDetail && (
                       <div className="mt-1 text-[#B91C1C]">{em.errorDetail}</div>

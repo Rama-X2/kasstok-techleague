@@ -14,6 +14,7 @@ import {
   asBoundedString,
   asEnumValue,
   asIdString,
+  formatJakartaDateTime,
   isPlainObject,
   jakartaDateSlug,
   readJsonBodyWithLimit,
@@ -292,7 +293,7 @@ export async function POST(req: NextRequest) {
         ],
         rows: db.transactions.map((t) => [
           t.id,
-          new Date(t.timestamp).toLocaleString("id-ID"),
+          formatJakartaDateTime(t.timestamp),
           t.type === "IN" ? "KAS MASUK" : "KAS KELUAR",
           t.category,
           `${t.type === "IN" ? "+" : "-"}${fmtRp(t.amountRp)}`,
@@ -380,7 +381,7 @@ export async function POST(req: NextRequest) {
           "Detail",
         ],
         rows: db.auditLogs.map((l) => [
-          new Date(l.timestamp).toLocaleString("id-ID"),
+          formatJakartaDateTime(l.timestamp),
           l.actor,
           l.actorLabel,
           l.badge,

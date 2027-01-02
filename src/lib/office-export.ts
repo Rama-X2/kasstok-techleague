@@ -14,7 +14,7 @@ import {
 } from "docx";
 import { StoreProfile } from "@/types/kasstok";
 import { UNIFIED_SAMPLE_DAILY_ROWS } from "@/lib/daily-recap";
-import { ValidationError } from "@/lib/validation";
+import { formatJakartaDateTime, ValidationError } from "@/lib/validation";
 
 export interface OfficeExportPayload {
   reportId: string;
@@ -92,7 +92,7 @@ export async function buildExcelBuffer(
 
   ws.mergeCells(3, 1, 3, colCount);
   const metaCell = ws.getCell(3, 1);
-  metaCell.value = `ID Dokumen: ${payload.reportId} | Pemilik: ${payload.store.ownerName} | Dicetak: ${new Date(payload.createdAt).toLocaleString("id-ID")} | Data Sintetis Demo`;
+  metaCell.value = `ID Dokumen: ${payload.reportId} | Pemilik: ${payload.store.ownerName} | Dicetak: ${formatJakartaDateTime(payload.createdAt)} | Data Sintetis Demo`;
   metaCell.font = { name: "Calibri", size: 9.5, color: { argb: "FF64748B" } };
   metaCell.alignment = { vertical: "middle", horizontal: "left", indent: 1 };
   ws.getRow(3).height = 18;
@@ -384,7 +384,7 @@ export async function buildWordDocxBuffer(
       },
       children: [
         new TextRun({
-          text: `Toko: ${payload.store.storeName}  |  Pemilik: ${payload.store.ownerName}  |  ID: ${payload.reportId}  |  Dicetak: ${new Date(payload.createdAt).toLocaleString("id-ID")}`,
+          text: `Toko: ${payload.store.storeName}  |  Pemilik: ${payload.store.ownerName}  |  ID: ${payload.reportId}  |  Dicetak: ${formatJakartaDateTime(payload.createdAt)}`,
           size: 18,
           color: "64748B",
           font: "Calibri",

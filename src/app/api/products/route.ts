@@ -16,6 +16,7 @@ import {
   asEnumValue,
   asFiniteNumber,
   asIdString,
+  asOptionalBoolean,
   asOptionalVersion,
   asSafeInteger,
   readJsonBodyWithLimit,
@@ -267,6 +268,11 @@ export async function PUT(req: NextRequest) {
             max: 1_000_000_000,
           })
         : undefined;
+    const endActivePromo = asOptionalBoolean(
+      body.endActivePromo,
+      "endActivePromo",
+      false
+    );
     const expectedVersion = asOptionalVersion(body.expectedVersion);
 
     const { product, snapshot } = await updateProductDetailsInSession(
@@ -281,6 +287,7 @@ export async function PUT(req: NextRequest) {
         costPriceRp,
         sellingPriceRp,
         unit,
+        endActivePromo,
         expectedVersion,
       }
     );

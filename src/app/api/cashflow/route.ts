@@ -11,6 +11,7 @@ import {
 import {
   asBoundedString,
   asEnumValue,
+  asOptionalBoolean,
   asOptionalVersion,
   asSafeInteger,
   readJsonBodyWithLimit,
@@ -43,7 +44,11 @@ export async function POST(req: NextRequest) {
         required: false,
         maxLen: 300,
       }) || "Pencatatan kas manual";
-    const confirmReserveBreach = Boolean(body.confirmReserveBreach);
+    const confirmReserveBreach = asOptionalBoolean(
+      body.confirmReserveBreach,
+      "confirmReserveBreach",
+      false
+    );
     const expectedVersion = asOptionalVersion(body.expectedVersion);
 
     const result = await recordManualCashTransactionInSession(

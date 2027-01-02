@@ -103,6 +103,55 @@ export function jakartaDateSlug(date: Date = new Date()): string {
   return formatted.replace(/-/g, "");
 }
 
+function getJakartaParts(value: string | Date): Record<string, string> | null {
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat("id-ID", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const out: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== "literal") {
+      out[part.type] = part.value;
+    }
+  }
+  if (out.hour === "24") out.hour = "00";
+  return out;
+}
+
+/**
+ * Deterministic id-ID Asia/Jakarta time (HH.mm WIB) identical in SSR and browser across any timezone.
+ */
+export function formatJakartaTime(value: string | Date): string {
+  const p = getJakartaParts(value);
+  if (!p) return "-";
+  return `${p.hour}.${p.minute} WIB`;
+}
+
+/**
+ * Deterministic id-ID Asia/Jakarta date (dd/mm/yyyy) identical in SSR and browser across any timezone.
+ */
+export function formatJakartaDate(value: string | Date): string {
+  const p = getJakartaParts(value);
+  if (!p) return "-";
+  return `${p.day}/${p.month}/${p.year}`;
+}
+
+/**
+ * Deterministic id-ID Asia/Jakarta date and time (dd/mm/yyyy, HH.mm WIB) identical in SSR and browser.
+ */
+export function formatJakartaDateTime(value: string | Date): string {
+  const p = getJakartaParts(value);
+  if (!p) return "-";
+  return `${p.day}/${p.month}/${p.year}, ${p.hour}.${p.minute} WIB`;
+}
+
 /**
  * Canonical HTML escape helper shared by PO, alert, promo emails, and printable views.
  */
@@ -328,6 +377,26 @@ export function asEnumValue<T extends string>(
 export function asOptionalVersion(value: unknown, field = "expectedVersion"): number | undefined {
   if (value === undefined || value === null) return undefined;
   return asSafeInteger(value, { field, min: 0, max: Number.MAX_SAFE_INTEGER });
+}
+
+/**
+ * Strict boolean validator for request flags:
+ * - undefined -> defaultValue (false)
+ * - boolean true/false -> returned as-is
+ * - strings ("false", "true"), numbers (0, 1), null, objects, arrays -> HTTP 400 ValidationError
+ */
+export function asOptionalBoolean(
+  value: unknown,
+  field: string,
+  defaultValue = false
+): boolean {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== "boolean") {
+    throw new ValidationError(
+      `Kolom ${field} harus berupa boolean (true atau false), bukan ${value === null ? "null" : typeof value}.`
+    );
+  }
+  return value;
 }
 
 /**

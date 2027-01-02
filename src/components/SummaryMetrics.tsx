@@ -60,7 +60,7 @@ export function SummaryMetrics({
             <Wallet className="h-4 w-4" aria-hidden="true" />
           </span>
         </div>
-        <div className="mt-1.5 text-[22px] font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-[26px]">
+        <div className="mt-1.5 whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-xl xl:text-[24px]">
           {formatRp(cashBalanceRp)}
         </div>
         <div className="mt-2">
@@ -103,7 +103,7 @@ export function SummaryMetrics({
             <Boxes className="h-4 w-4" aria-hidden="true" />
           </span>
         </div>
-        <div className="mt-1.5 text-[22px] font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-[26px]">
+        <div className="mt-1.5 whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-xl xl:text-[24px]">
           {urgentTotal}{" "}
           <span className="text-sm font-semibold text-[#475569]">SKU</span>
         </div>
@@ -126,7 +126,7 @@ export function SummaryMetrics({
             <ShoppingBag className="h-4 w-4" aria-hidden="true" />
           </span>
         </div>
-        <div className="mt-1.5 text-[22px] font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-[26px]">
+        <div className="mt-1.5 whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-xl xl:text-[24px]">
           {totalOrdersCount}{" "}
           <span className="text-sm font-semibold text-[#475569]">order</span>
         </div>
@@ -154,7 +154,7 @@ export function SummaryMetrics({
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
           </span>
         </div>
-        <div className="mt-1.5 text-[22px] font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-[26px]">
+        <div className="mt-1.5 whitespace-nowrap text-lg font-bold leading-tight tracking-tight text-[#0F172A] tabular-nums sm:text-xl xl:text-[24px]">
           {pendingApprovalsCount}{" "}
           <span className="text-sm font-semibold text-[#475569]">draf</span>
         </div>
